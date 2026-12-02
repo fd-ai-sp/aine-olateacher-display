@@ -10,7 +10,7 @@ use rnote_engine::classroom_document;
 use rnote_engine::{
     pens::selector::{
         bitmap_outline,
-        geometry_fit::{self, Figure},
+        geometry_fit::{self, Figure, Fit},
     },
     strokes::{BitmapImage, resize::ImageSizeOption},
 };
@@ -167,28 +167,51 @@ impl Host {
     }
 }
 
-fn fit_result(figures: Vec<Figure>, start: Option<[f64; 2]>) -> Value {
+fn fit_result(fit: Fit, start: Option<[f64; 2]>) -> Value {
     let pt = |p: [f64; 2]| json!({"x":p[0],"y":p[1]});
-    match figures.as_slice() {
-        [Figure::Triangle(vertices)] => {
-            let mut v = *vertices;
+    let encode = |figure: Figure| match figure {
+        Figure::Line(mut ends) => {
+            if let Some(p) = start {
+                let dist = |q: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+                if dist(ends[1]) < dist(ends[0]) {
+                    ends.swap(0, 1);
+                }
+            }
+            json!({"kind":"line","pts":ends.map(pt)})
+        }
+        Figure::Rectangle(v) => json!({"kind":"rect","pts":v.map(pt)}),
+        Figure::Triangle(mut v) => {
             if let Some(start) = start {
                 let dist = |p: [f64; 2]| (p[0] - start[0]).hypot(p[1] - start[1]);
                 let first = (0..3)
                     .min_by(|&a, &b| dist(v[a]).total_cmp(&dist(v[b])))
                     .unwrap();
                 v.rotate_left(first);
-                // Follow the writing direction for a stable path and the order of the handles.
                 if v[1][0] > v[2][0] {
                     v.swap(1, 2);
                 }
             }
             json!({"kind":"triangle","pts":v.map(pt)})
         }
-        [Figure::Oval { center, radii }] => {
-            json!({"kind":"circle","pts":[pt(*center),pt([center[0]+radii[0],center[1]+radii[1]])]})
+        Figure::Oval {
+            center,
+            radii,
+            angle,
+        } => {
+            let kind = if radii[0] == radii[1] {
+                "circle"
+            } else {
+                "ellipse"
+            };
+            json!({"kind":kind,"pts":[pt(center),pt([center[0]+radii[0],center[1]+radii[1]])],"angle":angle})
         }
-        _ => Value::Null,
+    };
+    match fit {
+        Fit::None => Value::Null,
+        Fit::Certain(figure) => encode(figure),
+        Fit::Candidates(choices) => {
+            json!({"candidates":choices.into_iter().map(encode).collect::<Vec<_>>()})
+        }
     }
 }
 

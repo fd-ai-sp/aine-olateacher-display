@@ -1,4 +1,4 @@
-use super::geometry_fit::{self, Figure};
+use super::geometry_fit::{self, Figure, Fit};
 
 use crate::{
     StrokeStore, WidgetFlags,
@@ -9,24 +9,24 @@ use crate::{
 use p2d::{bounding_volume::Aabb, glamx::DAffine2, math::Vector2};
 use rnote_compose::{
     Style,
-    shapes::{Ellipse, Polygon, Shape},
+    shapes::{Ellipse, Line, Polygon, Rectangle, Shape},
 };
 use std::time::Instant;
 
 /// Sample only the framed part of the original bitmap. The affine is also used when
 /// drawing the bitmap, so a moved, scaled or rotated image stays aligned with its overlay.
-pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Vec<Figure> {
+pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Fit {
     let image = &bitmap.image;
     let w = image.pixel_width as usize;
     let h = image.pixel_height as usize;
     if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(image.data.len())
     {
-        return vec![];
+        return Fit::None;
     }
     let rect = &bitmap.rectangle;
     let half = rect.cuboid.half_extents;
     if half.min_element() <= 0. || rect.affine.matrix2.determinant().abs() < 1e-12 {
-        return vec![];
+        return Fit::None;
     }
     let pixels = Vector2::new(w as f64, h as f64);
     let inverse = rect.affine.inverse();
@@ -50,7 +50,7 @@ pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Vec<Figure> {
         .min(pixels);
     let size = area.maxs - area.mins;
     if size.min_element() <= 0. {
-        return vec![];
+        return Fit::None;
     }
     let stride = ((hi - lo).max_element() / 1200.).ceil().max(1.) as usize;
     let mut cells = vec![None; 64 * 64];
@@ -130,17 +130,36 @@ pub(super) fn convert(
     } else {
         geometry_fit::recognize_ink(&ink)
     };
-    let [figure] = shapes.as_slice() else {
+    let Fit::Certain(figure) = shapes else {
         return vec![];
     };
-    let shape = match figure {
+    let shape = match &figure {
+        Figure::Line([a, b]) => Shape::Line(Line {
+            start: Vector2::from_array(*a),
+            end: Vector2::from_array(*b),
+        }),
+        Figure::Rectangle(v) => {
+            let [a, b, c, d] = v.map(Vector2::from_array);
+            let edge = b - a;
+            let center = (a + c) * 0.5;
+            let mut rect = Rectangle::from_half_extents(
+                center,
+                Vector2::new(edge.length(), (d - a).length()) * 0.5,
+            );
+            rect.affine = DAffine2::from_angle_translation(edge.y.atan2(edge.x), center);
+            Shape::Rectangle(rect)
+        }
         Figure::Triangle([a, b, c]) => Shape::Polygon(Polygon {
             start: Vector2::from_array(*a),
             path: vec![Vector2::from_array(*b), Vector2::from_array(*c)],
         }),
-        Figure::Oval { center, radii } => Shape::Ellipse(Ellipse {
+        Figure::Oval {
+            center,
+            radii,
+            angle,
+        } => Shape::Ellipse(Ellipse {
             radii: Vector2::from_array(*radii),
-            affine: DAffine2::from_translation(Vector2::from_array(*center)),
+            affine: DAffine2::from_angle_translation(*angle, Vector2::from_array(*center)),
         }),
     };
     view.store.set_trashed_keys(&originals, true);
@@ -164,9 +183,17 @@ pub(super) fn handles(store: &StrokeStore, keys: &[StrokeKey]) -> Vec<Vector2> {
         && let Some(Stroke::ShapeStroke(s)) = store.get_stroke_ref(*key)
     {
         match &s.shape {
+            Shape::Line(l) => return vec![l.start, l.end],
+            Shape::Rectangle(r) => {
+                return r.outline_lines().iter().map(|line| line.start).collect();
+            }
             Shape::Polygon(p) if p.path.len() == 2 => return vec![p.start, p.path[0], p.path[1]],
             Shape::Ellipse(e) => {
-                return vec![e.affine.transform_point2(Vector2::new(e.radii.x, 0.))];
+                let mut points = vec![e.affine.transform_point2(Vector2::new(e.radii.x, 0.))];
+                if e.radii.x != e.radii.y {
+                    points.push(e.affine.transform_point2(Vector2::new(0., e.radii.y)));
+                }
+                return points;
             }
             _ => {}
         }
@@ -177,15 +204,33 @@ pub(super) fn handles(store: &StrokeStore, keys: &[StrokeKey]) -> Vec<Vector2> {
 pub(super) fn drag_handle(view: &mut EngineViewMut, key: StrokeKey, handle: usize, pos: Vector2) {
     if let Some(Stroke::ShapeStroke(s)) = view.store.get_stroke_mut(key) {
         match &mut s.shape {
+            Shape::Line(l) if handle < 2 => {
+                if handle == 0 {
+                    l.start = pos;
+                } else {
+                    l.end = pos;
+                }
+            }
+            Shape::Rectangle(r) if handle < 4 => {
+                let other = r.outline_lines()[(handle + 2) % 4].start;
+                let local = r.affine.inverse();
+                r.cuboid.half_extents =
+                    ((local.transform_point2(pos) - local.transform_point2(other)).abs() * 0.5)
+                        .max(Vector2::splat(1.));
+                r.affine.translation = (pos + other) * 0.5;
+            }
             Shape::Polygon(p) if p.path.len() == 2 => match handle {
                 0 => p.start = pos,
                 1 | 2 => p.path[handle - 1] = pos,
                 _ => return,
             },
-            Shape::Ellipse(e) if handle == 0 => {
+            Shape::Ellipse(e) if handle < 2 => {
                 let local = e.affine.inverse().transform_point2(pos);
-                let factor = local.length() / e.radii.x.max(0.01);
-                e.radii = (e.radii * factor).max(Vector2::splat(1.));
+                if e.radii.x == e.radii.y {
+                    e.radii = Vector2::splat(local.length().max(1.));
+                } else {
+                    e.radii[handle] = local[handle].abs().max(1.);
+                }
             }
             _ => return,
         }
@@ -272,7 +317,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut reopened = Engine::default();
-        let _ = reopened.load_snapshot(block_on(EngineSnapshot::load_from_rnote_bytes(data)).unwrap());
+        let _ =
+            reopened.load_snapshot(block_on(EngineSnapshot::load_from_rnote_bytes(data)).unwrap());
         let keys = reopened.store.stroke_keys_as_rendered();
         let old = handles(&reopened.store, &keys);
         assert_eq!(old.len(), 3);

@@ -1189,119 +1189,19 @@ function lineError(p, a, b) {
   const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / n));
   return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
-function simplify(p, eps) {
-  if (p.length < 3) return p;
-  let best = 0,
-    split = 0;
-  for (let i = 1; i < p.length - 1; i++) {
-    const e = lineError(p[i], p[0], p[p.length - 1]);
-    if (e > best) {
-      best = e;
-      split = i;
-    }
-  }
-  if (best <= eps) return [p[0], p[p.length - 1]];
-  return [...simplify(p.slice(0, split + 1), eps).slice(0, -1), ...simplify(p.slice(split), eps)];
-}
-function classify(inks) {
-  const points = inks.flatMap((o) => o.pts),
-    bounds = box(points),
-    size = Math.hypot(bounds.w, bounds.h);
-  if (size < 14 || points.length < 2) return null;
-  const eps = Math.max(2, size * 0.055);
-  if (
-    inks.length === 1 &&
-    distance(points[0], points.at(-1)) > size * 0.65 &&
-    points.every((p) => lineError(p, points[0], points.at(-1)) < eps)
-  )
-    return { kind: 'line', pts: [points[0], points.at(-1)] };
-  let chain = inks[0].pts.slice();
-  const rest = inks.slice(1);
-  while (rest.length) {
-    let score = Infinity,
-      at = -1,
-      reverse = false;
-    rest.forEach((item, i) => {
-      for (const rev of [false, true]) {
-        const d = distance(chain.at(-1), rev ? item.pts.at(-1) : item.pts[0]);
-        if (d < score) {
-          score = d;
-          at = i;
-          reverse = rev;
-        }
-      }
-    });
-    if (score > size * 0.18) return null;
-    const item = rest.splice(at, 1)[0];
-    chain = chain.concat(reverse ? item.pts.toReversed() : item.pts);
-  }
-  if (distance(chain[0], chain.at(-1)) > size * 0.2) return null;
-  const verts = simplify(chain, eps).slice(0, -1);
-  if (verts.length === 3) return { kind: 'triangle', pts: verts };
-  if (verts.length === 4) {
-    const orthogonal = verts.every((p, i) => {
-      const a = verts[(i + 3) % 4],
-        b = verts[(i + 1) % 4],
-        den = distance(a, p) * distance(b, p) || 1;
-      return Math.abs(((a.x - p.x) * (b.x - p.x) + (a.y - p.y) * (b.y - p.y)) / den) < 0.32;
-    });
-    if (orthogonal) {
-      const a = verts[0],
-        b = verts[1],
-        len = distance(a, b) || 1,
-        u = point((b.x - a.x) / len, (b.y - a.y) / len),
-        v = point(-u.y, u.x);
-      const toBasis = (p, w) => (p.x - a.x) * w.x + (p.y - a.y) * w.y;
-      const q = box(points.map((p) => point(toBasis(p, u), toBasis(p, v))));
-      const fromBasis = (x, y) => point(a.x + x * u.x + y * v.x, a.y + x * u.y + y * v.y);
-      return {
-        kind: 'rect',
-        pts: [
-          fromBasis(q.x, q.y),
-          fromBasis(q.x + q.w, q.y),
-          fromBasis(q.x + q.w, q.y + q.h),
-          fromBasis(q.x, q.y + q.h),
-        ],
-      };
-    }
-  }
-  if (bounds.w < 9 || bounds.h < 9) return null;
-  const mid = point(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2),
-    rx = bounds.w / 2,
-    ry = bounds.h / 2;
-  const radial =
-    points.reduce((sum, p) => sum + Math.abs(Math.hypot((p.x - mid.x) / rx, (p.y - mid.y) / ry) - 1), 0) /
-    points.length;
-  if (radial > 0.15) return null;
-  const ratio = Math.min(rx, ry) / Math.max(rx, ry);
-  return {
-    kind: ratio > 0.94 ? 'circle' : 'ellipse',
-    pts: [mid, point(mid.x + rx, mid.y + ry)],
-    ambiguous: ratio > 0.84 && ratio <= 0.94,
-  };
-}
-
-function applyFit(kind) {
+function applyFit(fit) {
   if (!pending) return;
-  const { fit, sourceIds, color } = pending,
-    old = snapshot();
-  let pts = fit.pts.map((p) => ({ ...p }));
-  if (kind === 'circle') {
-    const r = (Math.abs(pts[1].x - pts[0].x) + Math.abs(pts[1].y - pts[0].y)) / 2;
-    pts[1] = point(pts[0].x + r, pts[0].y + r);
-  }
-  if (kind === 'rect' && pts.length === 2) {
-    const [a, b] = pts;
-    pts = [a, point(b.x, a.y), b, point(a.x, b.y)];
-  }
-  const obj = shape(kind, pts, color);
+  const { sourceIds, color } = pending;
+  const old = snapshot();
+  const obj = shape(fit.kind, fit.pts, color);
+  if (fit.angle) obj.angle = fit.angle;
   page().items = page().items.filter((o) => !sourceIds.includes(o.id));
   page().items.push(obj);
   model.selected = obj.id;
   setTool('select');
   record(old);
   render();
-  notify('已转为' + shapeNames[kind]);
+  notify('已转为' + shapeNames[fit.kind]);
 }
 async function convert(region) {
   cancelCandidate();
@@ -1309,14 +1209,12 @@ async function convert(region) {
     tool = model.tool,
     items = page().items;
   const inks = items.filter((o) => o.type === 'ink' && o.pts.every((p) => inBox(p, region, 7)));
+  const request = { sourceIds: inks.map((o) => o.id), color: inks[0]?.color || inkColor };
+  pending = request;
   let fit = null;
   try {
     if (inks.length) {
       fit = await native('fitInk', { strokes: inks.map((o) => o.pts.map((p) => [p.x, p.y])) });
-      if (!fit) {
-        const extra = classify(inks);
-        if (extra && !['triangle', 'circle'].includes(extra.kind)) fit = extra;
-      }
     } else {
       for (const pic of items.filter((o) => o.type === 'image').reverse()) {
         const b = bounds(pic);
@@ -1331,25 +1229,29 @@ async function convert(region) {
         if (fit) break;
       }
     }
-    if (state !== snapshot() || model.tool !== tool) return;
+    if (pending !== request || state !== snapshot() || model.tool !== tool) return;
     if (!fit) {
+      cancelCandidate();
       notify('未找到明确图形，可缩小选区再试');
       return;
     }
-    pending = { fit, sourceIds: inks.map((o) => o.id), color: inks[0]?.color || inkColor };
-    if (!fit.ambiguous) {
-      applyFit(fit.kind);
+    if (!fit.candidates) {
+      applyFit(fit);
       return;
     }
     const ac = $('candidate-actions');
     ac.replaceChildren(
-      button('圆', () => applyFit('circle'), 'act primary'),
-      button('椭圆', () => applyFit('ellipse')),
+      ...fit.candidates.map((candidate, i) =>
+        button(shapeNames[candidate.kind], () => applyFit(candidate), i === 0 ? 'act primary' : 'act')
+      ),
       button('保留原样', cancelCandidate)
     );
     $('candidates').hidden = false;
   } catch (err) {
-    report(err);
+    if (pending === request) {
+      cancelCandidate();
+      report(err);
+    }
   }
 }
 
