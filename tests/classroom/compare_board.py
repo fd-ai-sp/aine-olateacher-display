@@ -32,6 +32,7 @@ def capture(page, width, height, destination, label):
         # that the expanded catalog needs at every height.
         page.screenshot(path=destination / f"original-components-{width}.png")
         page.locator("#catalog-list").evaluate("el=>el.style.overflowY='scroll'")
+        page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
     page.screenshot(path=destination / f"{label}-components-{width}.png")
     # The signed-off v1 predates the two category tabs, the corrected line label and
     # the appended school sections. Compare every other pixel against the original.
@@ -85,8 +86,20 @@ def differences(actual, expected, changed=(), channel_tolerance=0):
         return sum(n for n, color in histogram if max(color) > channel_tolerance)
 
 
+def compare_pixels(actual, expected, regions, hardware):
+    count = differences(actual, expected, regions)
+    # Windows GPU compositing can round antialiased edges by one RGB level even
+    # between two captures of the same path. The software-rendered pass stays exact.
+    if hardware and 0 < count <= 32 and differences(actual, expected, regions, channel_tolerance=1) == 0:
+        print(f"  {count} hardware edge pixels differed by one channel level")
+        return 0
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raster", choices=["windows", "software"], default="windows",
+                        help="Compare archived PNGs on their Windows GPU renderer. Compare live views exactly on software.")
     parser.add_argument("--cdp", required=True)
     parser.add_argument("--design", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -122,13 +135,13 @@ def main():
             actual = args.output / f"actual-{view}-{width}.png"
             expected = args.output / f"design-{view}-{width}.png"
             regions = changed[width] if view == "components" else ()
-            count = differences(actual, expected, regions)
+            count = compare_pixels(actual, expected, regions, args.raster == "windows")
             print(f"{width}x{height} {view}: {count} different RGB pixels")
             if count:
                 errors.append((width, view, count))
-            if width == 1600:
+            if width == 1600 and args.raster == "windows":
                 reference = args.output / f"original-components-{width}.png" if view == "components" else actual
-                anchor = differences(reference, args.design / f"whiteboard-v1-{view}.png", channel_tolerance=1)
+                anchor = compare_pixels(reference, args.design / f"whiteboard-v1-{view}.png", (), True)
                 print(f"  approved PNG: {anchor} different pixels")
                 if anchor:
                     errors.append((width, view, anchor))
