@@ -33,7 +33,7 @@ use wry::{
 
 const ORIGIN: &str = "http://classroom.localhost";
 const INDEX: &[u8] = include_bytes!("../data/classroom/index.html");
-const BOARD_JS: &[u8] = include_bytes!("../data/classroom/board.js");
+const BOARD_JS: &str = include_str!("../data/classroom/board.js");
 
 struct Host {
     link: Option<Arc<Classroom>>,
@@ -76,7 +76,13 @@ impl Host {
             "/board.js" => (
                 200,
                 "text/javascript; charset=utf-8".into(),
-                Cow::Borrowed(BOARD_JS),
+                Cow::Owned(
+                    format!(
+                        "const frameTemplates = {};\n{BOARD_JS}",
+                        classroom_document::FRAME_TEMPLATES
+                    )
+                    .into_bytes(),
+                ),
             ),
             "/ola.svg" => (
                 200,

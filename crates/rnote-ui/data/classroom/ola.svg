@@ -1,14 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="olateacher-icon-title olateacher-icon-description">
-  <title id="olateacher-icon-title">OlaTeacher</title>
-  <desc id="olateacher-icon-description">以 ola 连写字形与灵感星芒组成的 OlaTeacher 产品图标</desc>
-  <rect width="64" height="64" rx="14" fill="#08BE91" />
-  <path
-    d="M22.6 35.2C22.6 39.8 19.7 43 15.8 43C11.9 43 9 39.8 9 35.2C9 30.6 11.9 27.4 15.8 27.4C19.7 27.4 22.6 30.6 22.6 35.2Z
-       M30.3 17.8V38.4C30.3 41.4 31.8 43 34.6 43
-       M54.8 35.2C54.8 30.6 51.9 27.4 48 27.4C44.1 27.4 41.2 30.6 41.2 35.2C41.2 39.8 44.1 43 48 43C51.9 43 54.8 39.8 54.8 35.2ZM54.8 27.8V43"
-    stroke="#FFFFFF"
-    stroke-width="5.2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">欧拉白板</title>
+  <desc id="desc">深绿色教室大屏中保留白色 ola 字标，下方为浅绿色粉笔槽和一体机底座。</desc>
+  <path fill="#125F4D" d="M28 46h8v8h8a2.5 2.5 0 1 1 0 5H20a2.5 2.5 0 1 1 0-5h8z"/>
+  <rect x="2" y="5" width="60" height="45" rx="8.5" fill="#127058"/>
+  <path d="M22.6 35.2C22.6 39.8 19.7 43 15.8 43C11.9 43 9 39.8 9 35.2C9 30.6 11.9 27.4 15.8 27.4C19.7 27.4 22.6 30.6 22.6 35.2Z M30.3 17.8V38.4C30.3 41.4 31.8 43 34.6 43 M54.8 35.2C54.8 30.6 51.9 27.4 48 27.4C44.1 27.4 41.2 30.6 41.2 35.2C41.2 39.8 44.1 43 48 43C51.9 43 54.8 39.8 54.8 35.2ZM54.8 27.8V43" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(3.2 -.5) scale(.90)"/>
+  <path d="M44 45h9" stroke="#A6E7C8" stroke-width="2.6" stroke-linecap="round"/>
 </svg>

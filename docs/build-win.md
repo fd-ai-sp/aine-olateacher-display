@@ -88,7 +88,11 @@ meson install -C _mesonbuild
 The installed binary can now be executed. It is located at `C:\msys64\ucrt64\bin\rnote.exe` and depends on the
 environment provided by MSYS2, so it is not portable.
 
-## Windows classroom sample
+## Windows classroom development
+
+Build with the development profile and start the classroom from the build directory with the UCRT64 runtime on PATH. Include the x64 WebView2Loader.dll from the Cargo build in the runtime directory. Development runs as the signed-in user. The classroom, the component library and the inbox all open in the same executable.
+
+## Windows classroom package
 
 The classroom opens when the GUI starts without arguments. It uses Microsoft Edge WebView2 and the Windows fonts for the approved classroom design. Launching a saved classroom `.rnote` also opens this view. Board saves and verified receipts are kept under the user's local application data directory in `OlaTeacherDisplay`.
 
@@ -101,6 +105,13 @@ python build-aux/portable_classroom.py --binary target/release/rnote.exe --meson
 Open `bin/OlaWhiteboard.exe` inside the extracted package. The classroom WebView2 runtime must be installed on the target Windows device.
 
 ## Building the Installer
+
+The classroom installer uses the current Windows account and defaults to `%LOCALAPPDATA%\Programs\OlaWhiteboard`. To package the same verified classroom executable and its runtime files, pass the absolute directory produced by `portable_classroom.py` to Inno Setup:
+
+```powershell
+$payload = (Resolve-Path target/classroom/OlaWhiteboard-P0-Windows-x64).Path
+ISCC.exe "/DClassroomPayload=$payload" build-aux/rnote_inno.iss.in
+```
 
 In order to build the installer, run the commands below.
 

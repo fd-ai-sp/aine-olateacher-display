@@ -106,6 +106,59 @@ button:not(:disabled):hover { background-color:#edf3ec }
 @media(max-width:980px){.context{display:flex;margin-left:0;padding:0 8px}.zoom{display:none}.foot{grid-template-columns:auto 1fr}.dock{justify-self:center}.resource-panel{width:min(354px,calc(100% - 22px))}#workspace.drawer-open #paper{right:0}.network span:last-child{display:none}}
 @media(max-width:690px){.header{height:58px;padding:0 8px;gap:4px}.brand{gap:5px}.brand-name{font-size:17px}.brand-mark{width:32px;height:32px}.network{display:none}.top-actions{gap:0}.text-btn{padding:0 6px}.foot{display:flex;justify-content:center;padding:0 4px 8px;height:116px}.stepper{position:absolute;left:6px;bottom:78px;height:48px}.dock{gap:0;height:64px;border-radius:14px;width:100%}.tool{min-width:44px;flex:1;padding:0 2px}.tool.geo{min-width:78px}.tool-divider,.paint{display:none}.resource-panel{z-index:10;bottom:8px;right:8px;top:8px}.mini-pop,.toast{bottom:124px}#workspace{height:calc(100% - 58px)}#paper{bottom:113px}}
 @media(max-height:680px) and (min-width:981px){.header{height:60px}#workspace{height:calc(100% - 60px)}.foot{padding-bottom:8px;height:82px}#paper{bottom:78px}.resource-panel{bottom:86px}}
+/* The component sheet shares the right edge with the inbox. The writing tools stay within reach. */
+:root { --catalog-width:clamp(445px,35vw,540px) }
+.components-btn { border:1px solid #cedbd2; background:#fffefa; color:#295946 }
+.components-btn[aria-expanded="true"] { background:#145e49!important; color:white; border-color:#145e49 }
+#workspace.catalog-open #paper { right:calc(var(--catalog-width) + 20px) }
+.catalog-panel { --tone:#227457; position:absolute; z-index:7; top:12px; right:14px; bottom:98px;
+  width:var(--catalog-width); display:flex; flex-direction:column; overflow:hidden; background:#fffefa;
+  border:1px solid #c4d7ca; border-radius:21px; box-shadow:0 10px 36px #264e3a20,0 2px 5px #193a2912 }
+.catalog-top { padding:17px 19px 5px; display:flex; align-items:center; gap:13px }
+.catalog-emblem { display:grid; place-items:center; width:47px; height:47px; border-radius:14px; background:#e0f1e5; color:#176244; flex:none }
+.catalog-emblem .icon { width:28px; height:28px }
+.catalog-titles { flex:1; min-width:0 }
+.catalog-titles h2 { margin:0; font-size:23px; line-height:30px; letter-spacing:.03em }
+.catalog-titles p { margin:2px 0 0; font-size:13px; color:#58695e; line-height:19px }
+.catalog-find { display:flex; align-items:center; gap:9px; margin:9px 18px 0; min-height:48px; padding:0 12px;
+  border:1px solid #dce4d9; background:#f4f6ef; border-radius:12px; color:#69796a }
+.catalog-find:focus-within { border-color:#5a9b78; box-shadow:0 0 0 2px #c2dfc5 }
+.catalog-find .icon { width:20px; height:20px }
+.catalog-find input { width:100%; min-width:0; min-height:46px; padding:0; font:inherit; font-size:15px; color:var(--ink); border:0; outline:0; background:transparent }
+.catalog-find input::placeholder { color:#657669 }
+.catalog-groups { display:flex; gap:3px; margin:4px 17px 0; border-bottom:1px solid #dce5da }
+.catalog-groups button { min-height:48px; flex:auto; padding:0 6px; border-bottom:3px solid transparent; color:#57675b; font-size:14px; font-weight:600 }
+.catalog-groups button[aria-pressed="true"] { color:#0c6349; border-color:#287853 }
+.catalog-scroll { flex:1; min-height:0; padding:3px 17px 14px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#bbd1be transparent }
+.catalog-section { margin-top:13px; --line-ink:#246a50; --wash:#f0f6ee; --pin:#88ba9c; --card-border:#dce7da }
+.catalog-section.curves { --line-ink:#76552b; --wash:#fbf5e9; --pin:#d2a86b; --card-border:#eae1d1 }
+.catalog-section.axes { --line-ink:#405d85; --wash:#f0f4fa; --pin:#8aa8c9; --card-border:#dbe3ed }
+.catalog-section h3 { display:flex; gap:8px; align-items:center; margin:0 0 7px; font-size:14px; color:var(--line-ink); line-height:22px }
+.catalog-section h3::before { content:""; width:3px; height:14px; background:var(--pin); border-radius:2px }
+.catalog-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px }
+.catalog-section.axes .catalog-grid { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.component-card { min-width:0; min-height:72px; display:grid; justify-items:center; align-content:center; gap:1px; padding:4px;
+  background:var(--wash); border:1px solid var(--card-border); border-radius:11px; font-size:14px; line-height:20px; font-weight:600; color:#293c32 }
+.component-card:hover,.component-card:focus-visible { background:#fffefa!important; border-color:var(--line-ink); box-shadow:0 2px 8px #264f3114 }
+.component-card svg { display:block; width:86px; max-width:94%; height:42px; color:var(--line-ink); }
+.component-card span { white-space:nowrap }
+.component-empty { padding:30px 8px; font-size:15px; color:var(--muted); text-align:center }
+.catalog-quick { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:3px 14px 4px; background:#f9faf3; border-top:1px solid #dce4d7 }
+.catalog-quick>span { color:#596b5c; font-size:13px; margin-right:4px; font-weight:600 }
+.quick-figure { min-height:48px; min-width:48px; display:inline-flex; gap:5px; align-items:center; justify-content:center; color:#275740; font-size:14px; border-radius:9px; padding:0 8px }
+.quick-figure svg { width:21px; height:18px }
+.placement-bar { display:flex; align-items:center; gap:12px; padding:4px 6px 4px 14px; border-color:#bdd6c3 }
+.placement-bar strong { color:#145d44; white-space:nowrap }
+.placement-bar span { font-size:14px; color:var(--muted) }
+#board[data-tool="component"] { cursor:crosshair }
+.component-card,.quick-figure { cursor:grab; user-select:none }
+.component-card { touch-action:pan-y }
+.quick-figure { touch-action:none }
+#workspace.dragging-component #board { cursor:grabbing }
+@media(max-width:980px) { #workspace.catalog-open #paper{right:0} .catalog-panel{width:min(465px,calc(100% - 22px))} }
+@media(max-width:690px) { .catalog-panel{top:7px;bottom:8px;right:8px;z-index:10} .components-btn{padding:0 6px}.catalog-top{padding-top:11px} .placement-bar{gap:5px;min-width:min(365px,95%);justify-content:space-between} }
+@media(max-width:420px) { .catalog-section.axes .catalog-grid{grid-template-columns:repeat(2,1fr)} .brand-name{font-size:15px}.components-btn .icon{width:19px} .quick-figure{padding:0 4px}.catalog-titles p{font-size:12px} }
+
 </style>
 
 </head>
@@ -118,12 +171,13 @@ button:not(:disabled):hover { background-color:#edf3ec }
   <nav class="top-actions" aria-label="教室与资料">
     <button class="text-btn network" id="pair" title="课堂连接与配对"><span class="lamp"></span><span>课堂连接</span></button>
     <button class="text-btn library-btn" id="library" aria-controls="drawer" aria-expanded="false"><i data-icon="folder"></i>资料库 <span class="pill-count">0</span></button>
+    <button class="text-btn components-btn" id="component-library" aria-controls="catalog" aria-expanded="false"><i data-icon="components"></i>组件库</button>
     <button class="icon-btn" id="full" aria-label="进入全屏" title="全屏"><i data-icon="fullscreen"></i></button>
   </nav>
 </header>
 <main id="workspace">
   <section id="paper" aria-label="教学白板画布">
-    <svg id="board" viewBox="0 0 1200 560" preserveAspectRatio="xMidYMid meet" role="application" aria-label="可书写的画布" data-tool="pen">
+    <svg id="board" tabindex="-1" viewBox="0 0 1200 560" preserveAspectRatio="xMidYMid meet" role="application" aria-label="可书写的画布" data-tool="pen">
       <g id="world">
         <g id="lesson" pointer-events="none">
           <text x="83" y="104" class="lesson-title">三角形的内角和</text>
@@ -146,6 +200,23 @@ button:not(:disabled):hover { background-color:#edf3ec }
       <button data-filter="all" aria-pressed="true">全部</button><button data-filter="image" aria-pressed="false">图片</button><button data-filter="doc" aria-pressed="false">文档</button>
     </div>
     <div id="file-list"></div>
+  </aside>
+  <aside id="catalog" class="catalog-panel" aria-labelledby="catalog-title" hidden>
+    <div class="catalog-top">
+      <span class="catalog-emblem" aria-hidden="true"><i data-icon="components"></i></span>
+      <div class="catalog-titles"><h2 id="catalog-title">组件库</h2><p>选择图形，再到画布上点按或拖动。</p></div>
+      <button id="catalog-close" class="icon-btn" aria-label="收起组件库"><i data-icon="x"></i></button>
+    </div>
+    <label class="catalog-find"><i data-icon="search"></i><input id="catalog-search" type="search" aria-label="搜索组件" placeholder="搜索图形、曲线或坐标系" autocomplete="off"></label>
+    <div class="catalog-groups" role="group" aria-label="组件分类">
+      <button data-group="all" aria-pressed="true">全部</button><button data-group="basic" aria-pressed="false">基础图形</button>
+      <button data-group="curves" aria-pressed="false">曲线构造</button><button data-group="axes" aria-pressed="false">坐标网格</button>
+    </div>
+    <div class="catalog-scroll" id="catalog-list" aria-label="图形组件"></div>
+    <div class="catalog-quick" id="quick-figures"><span>教学预设</span></div>
+  </aside>
+  <aside id="placement" class="placement-bar mini-pop" aria-label="放置图形" hidden>
+    <strong id="placement-name"></strong><span>点按放置，拖动定尺寸</span><button class="act" id="placement-cancel">取消</button>
   </aside>
   <div class="foot">
     <div class="controls stepper" aria-label="白板页面">

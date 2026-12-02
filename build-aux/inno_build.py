@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from subprocess import CalledProcessError
+from portable_classroom import webview_loader
 
 source_root = sys.argv[1]
 build_root = sys.argv[2]
@@ -49,6 +51,7 @@ if os.path.exists(dlls_dir):
     shutil.rmtree(dlls_dir)
 
 os.mkdir(dlls_dir)
+shutil.copy2(webview_loader(Path(sys.argv[10])), dlls_dir)
 
 # Don't use os.path.join here, because that uses the wrong separators which breaks wildcard expansion.
 run_command(

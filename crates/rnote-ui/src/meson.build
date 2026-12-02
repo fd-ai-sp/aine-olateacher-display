@@ -76,6 +76,7 @@ rnote_ui_sources = files(
     '../data/classroom/ola.png',
     '../data/classroom/index.html',
     '../data/classroom/board.js',
+    '../../rnote-engine/src/classroom_frames.json',
     'mainheader.rs',
     'overlays.rs',
     'penpicker.rs',

@@ -15,6 +15,15 @@ def capture(page, width, height, destination, label):
     page.reload(wait_until="load")
     page.wait_for_function("document.querySelector('.pill-count')?.textContent==='3'")
     page.evaluate("document.fonts.ready")
+    page.locator("#component-library").click()
+    page.locator("#catalog").wait_for()
+    assert page.locator("[data-component]").count() == 13
+    assert page.locator("[data-preset]").count() == 3
+    assert page.locator("#drawer").is_hidden()
+    page.mouse.move(0, 0)
+    page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    page.screenshot(path=destination / f"{label}-components-{width}.png")
+    page.locator("#catalog-close").click()
     page.locator('button[data-tool="geo"]').click()
     points = page.evaluate("""() => [[735,80],[1090,413]].map(([x,y])=>{
         const p=new DOMPoint(x,y).matrixTransform(document.querySelector('#world').getScreenCTM());
@@ -36,6 +45,8 @@ def capture(page, width, height, destination, label):
     assert page.locator("#drawer").bounding_box()["width"] == 354
     assert page.locator(".dock").bounding_box()["height"] == 72
     assert page.evaluate("document.documentElement.scrollWidth===innerWidth")
+    page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    page.mouse.move(0, 0)
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
     page.screenshot(path=destination / f"{label}-inbox-{width}.png")
 
@@ -76,7 +87,7 @@ def main():
             page.reload(wait_until="load")
     errors = []
     for width, height in sizes:
-        for view in ["main", "inbox"]:
+        for view in ["main", "inbox", "components"]:
             actual = args.output / f"actual-{view}-{width}.png"
             expected = args.output / f"design-{view}-{width}.png"
             count = differences(actual, expected)

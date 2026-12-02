@@ -293,6 +293,7 @@ if build_ui == true
                 ui_output,
                 meson.project_build_root() / '@INPUT@',
                 package_cli_name,
+                cargo_target_dir / rust_target_folder,
             ],
             build_by_default: false,
             depends: app_cargo_build,

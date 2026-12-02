@@ -9,6 +9,15 @@ import subprocess
 import zipfile
 
 
+def webview_loader(profile_dir: Path) -> Path:
+    """Resolve the GNU WebView2 SDK loader belonging to this Cargo profile."""
+    loaders = (profile_dir / "build").glob("webview2-com-sys*/**/out/x64/WebView2Loader.dll")
+    loader = max(loaders, key=lambda path: path.stat().st_mtime, default=None)
+    if loader is None:
+        raise FileNotFoundError(f"WebView2Loader.dll was not found in {profile_dir}")
+    return loader
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -33,12 +42,7 @@ def main():
 
     exe = bin_dir / "OlaWhiteboard.exe"
     run("objcopy", "--strip-all", binary, exe)
-    # GNU builds of webview2-com use the SDK's dynamic x64 loader.
-    loaders = sorted((binary.parent / "build").glob("webview2-com-sys*/**/out/x64/WebView2Loader.dll"),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
-    if not loaders:
-        raise FileNotFoundError("WebView2Loader.dll was not found under the binary's Cargo build directory")
-    shutil.copy2(loaders[0], bin_dir)
+    shutil.copy2(webview_loader(binary.parent), bin_dir)
     pixbuf = prefix / "lib/gdk-pixbuf-2.0"
     shutil.copytree(pixbuf, out / "lib/gdk-pixbuf-2.0")
     seeds = [exe, tools / "gdbus.exe", *pixbuf.rglob("*.dll"),

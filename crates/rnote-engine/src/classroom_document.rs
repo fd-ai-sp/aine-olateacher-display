@@ -13,11 +13,13 @@ use p2d::{glamx::DAffine2, math::Vector2};
 use rnote_compose::{
     Color, Style,
     penpath::{Element, PenPath},
-    shapes::{Ellipse, Line, Polygon, Shape},
+    shapes::{
+        Arrow, CubicBezier, Ellipse, Line, Polygon, Polyline, QuadraticBezier, Rectangle, Shape,
+    },
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashMap, io::Write, path::Path};
+use std::{collections::HashMap, io::Write, path::Path, sync::LazyLock};
 
 #[derive(Deserialize)]
 struct Scene {
@@ -52,7 +54,98 @@ const WIDTH: f64 = 1200.;
 const HEIGHT: f64 = 560.;
 const SCENE_KEY: &str = "olaClassroomV1";
 
-fn stroke(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> Result<Stroke> {
+/// The WebView previews and the native document use the same line segments for grids and axes.
+pub const FRAME_TEMPLATES: &str = include_str!("classroom_frames.json");
+type FrameTemplates = HashMap<String, Vec<[[f64; 2]; 2]>>;
+static FRAMES: LazyLock<FrameTemplates> = LazyLock::new(|| {
+    serde_json::from_str(FRAME_TEMPLATES).expect("invalid classroom frame templates")
+});
+
+/// Translate the placement frame, including its rotation, into editable Rnote lines.
+/// The scene keeps the frame as a single classroom selection and undo operation.
+fn component_shapes(kind: &str, pts: &[Vector2], angle: f64) -> Result<Vec<Shape>> {
+    if let Some(segments) = FRAMES.get(kind) {
+        let [origin, right, _, bottom] = pts else {
+            bail!("坐标网格缺少边框点")
+        };
+        let project = |[x, y]: [f64; 2]| {
+            *origin + (*right - *origin) * (x / 100.) + (*bottom - *origin) * (y / 64.)
+        };
+        return Ok(segments
+            .iter()
+            .map(|[a, b]| {
+                Shape::Line(Line {
+                    start: project(*a),
+                    end: project(*b),
+                })
+            })
+            .collect());
+    }
+    let shape = match (kind, pts) {
+        ("line", &[start, end]) => Shape::Line(Line { start, end }),
+        ("arrow", &[start, tip]) => Shape::Arrow(Arrow { start, tip }),
+        ("quadbez", &[start, cp, end]) => {
+            Shape::QuadraticBezier(QuadraticBezier { start, cp, end })
+        }
+        ("cubbez", &[start, cp1, cp2, end]) => Shape::CubicBezier(CubicBezier {
+            start,
+            cp1,
+            cp2,
+            end,
+        }),
+        ("polyline", [start, tail @ ..]) if !tail.is_empty() => Shape::Polyline(Polyline {
+            start: *start,
+            path: tail.to_vec(),
+        }),
+        ("triangle" | "polygon", [start, tail @ ..]) if tail.len() >= 2 => {
+            Shape::Polygon(Polygon {
+                start: *start,
+                path: tail.to_vec(),
+            })
+        }
+        // Older scenes can store an axis-aligned rectangle as two opposite corners.
+        ("rect", &[a, b]) => Shape::Rectangle(Rectangle::from_corners(a, b)),
+        ("rect", &[a, b, c, d]) => {
+            let edge = b - a;
+            let center = (a + c) * 0.5;
+            let mut rect = Rectangle::from_half_extents(
+                center,
+                Vector2::new(edge.length(), (d - a).length()) * 0.5,
+            );
+            rect.affine = DAffine2::from_angle_translation(edge.y.atan2(edge.x), center);
+            Shape::Rectangle(rect)
+        }
+        ("circle" | "ellipse", &[center, corner]) => {
+            let radii = (corner - center).abs();
+            Shape::Ellipse(Ellipse {
+                radii: if kind == "circle" {
+                    Vector2::splat(radii.x)
+                } else {
+                    radii
+                },
+                affine: DAffine2::from_angle_translation(angle, center),
+            })
+        }
+        ("foci_ellipse", &[a, b, point]) => {
+            // Match the visible minimum radius even when a handle is dragged across a focus.
+            let axis = b - a;
+            let focal_distance = axis.length() * 0.5;
+            let major = ((point.distance(a) + point.distance(b)) * 0.5).max(focal_distance + 0.05);
+            let minor = (major * major - focal_distance * focal_distance)
+                .max(0.)
+                .sqrt()
+                .max(0.2);
+            Shape::Ellipse(Ellipse {
+                radii: Vector2::new(major, minor),
+                affine: DAffine2::from_angle_translation(axis.y.atan2(axis.x), (a + b) * 0.5),
+            })
+        }
+        _ => bail!("无法保存图形 {kind}，请检查控制点"),
+    };
+    Ok(vec![shape])
+}
+
+fn strokes(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> Result<Vec<Stroke>> {
     let pts: Vec<_> = item
         .pts
         .iter()
@@ -62,36 +155,29 @@ fn stroke(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> Re
     let (a, b) = (pts[0], pts[1]);
     if item.ty == "image" {
         let bytes = image(&item.asset)?;
-        return Ok(Stroke::BitmapImage(BitmapImage::from_image_bytes(
+        return Ok(vec![Stroke::BitmapImage(BitmapImage::from_image_bytes(
             &bytes,
             a.min(b),
             ImageSizeOption::ImposeSize((b - a).abs()),
-        )?));
+        )?)]);
     }
     let mut style = Style::default();
     let rgb = u32::from_str_radix(item.color.trim_start_matches('#'), 16)?;
     let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
     style.set_stroke_color(Color::new(channel(16), channel(8), channel(0), 1.));
-    style.set_stroke_width(4.1);
+    style.set_stroke_width(if item.kind == "grid" { 2.3 } else { 4.1 });
     if item.ty == "ink" {
         let path = PenPath::try_from_elements(pts.into_iter().map(|p| Element::new(p, 1.)))
             .context("空笔迹")?;
-        return Ok(Stroke::BrushStroke(BrushStroke::from_penpath(path, style)));
+        return Ok(vec![Stroke::BrushStroke(BrushStroke::from_penpath(
+            path, style,
+        ))]);
     }
     ensure!(item.ty == "shape", "未知板书对象");
-    let shape = match item.kind.as_str() {
-        "line" => Shape::Line(Line { start: a, end: b }),
-        "triangle" | "rect" => Shape::Polygon(Polygon {
-            start: a,
-            path: pts[1..].to_vec(),
-        }),
-        "circle" | "ellipse" => Shape::Ellipse(Ellipse {
-            radii: (b - a).abs(),
-            affine: DAffine2::from_angle_translation(item.angle, a),
-        }),
-        _ => bail!("无法保存的图形"),
-    };
-    Ok(Stroke::ShapeStroke(ShapeStroke::new(shape, style)))
+    Ok(component_shapes(&item.kind, &pts, item.angle)?
+        .into_iter()
+        .map(|shape| Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())))
+        .collect())
 }
 
 pub fn save(
@@ -125,10 +211,11 @@ pub fn save(
                 .insert_stroke(Stroke::VectorImage(lesson), None);
         }
         for item in &page.items {
-            let object = stroke(item, top, image)?;
-            let key = engine.store.insert_stroke(object, None);
-            if item.ty == "image" {
-                bitmaps.insert(item.asset.clone(), key);
+            for object in strokes(item, top, image)? {
+                let key = engine.store.insert_stroke(object, None);
+                if item.ty == "image" {
+                    bitmaps.insert(item.asset.clone(), key);
+                }
             }
         }
     }

@@ -2,6 +2,9 @@
 // The presentation uses document coordinates. Native I/O runs in the Windows host.
 // OlaTeacher uses Lucide action and file icons. See LUCIDE-LICENSE.
 const icons = {
+  components:
+    '<path d="m5.5 2 4.1 7H1.4z"/><rect x="13" y="3" width="8" height="8" rx="1.4"/><circle cx="6" cy="17" r="4"/><path d="m16.5 13 4.4 4.3-4.4 4.2-4.4-4.2z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
   menu: '<path d="m6 9 6 6 6-6"></path>',
   folder:
     '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path>',
@@ -140,6 +143,7 @@ function record(before) {
   redoStack = [];
 }
 function restore(from, to) {
+  cancelPlacement();
   if (!from.length) return;
   to.push(snapshot());
   const saved = JSON.parse(from.pop());
@@ -207,7 +211,525 @@ async function refreshClassroom() {
   }
 }
 
+// Keys mirror ShapeBuilderType in rnote-compose. Classroom shortcuts reuse those primitive shapes.
+const families = { basic: '基础图形', curves: '曲线构造', axes: '坐标网格' };
+const catalogItems = [
+  {
+    key: 'line',
+    name: '直线',
+    group: 'basic',
+    terms: '线段 line',
+    pts: [
+      [13, 48],
+      [87, 14],
+    ],
+  },
+  {
+    key: 'arrow',
+    name: '箭头',
+    group: 'basic',
+    terms: '方向 arrow',
+    pts: [
+      [12, 48],
+      [86, 15],
+    ],
+  },
+  {
+    key: 'rectangle',
+    name: '矩形',
+    group: 'basic',
+    terms: '长方形 rectangle',
+    pts: [
+      [15, 12],
+      [85, 12],
+      [85, 51],
+      [15, 51],
+    ],
+  },
+  {
+    key: 'ellipse',
+    name: '椭圆',
+    group: 'basic',
+    terms: 'ellipse',
+    pts: [
+      [12, 10],
+      [88, 53],
+    ],
+  },
+  {
+    key: 'polyline',
+    name: '折线',
+    group: 'basic',
+    terms: '多段线 polyline',
+    pts: [
+      [10, 48],
+      [31, 18],
+      [62, 43],
+      [88, 10],
+    ],
+  },
+  {
+    key: 'polygon',
+    name: '多边形',
+    group: 'basic',
+    terms: '五边形 polygon',
+    pts: [
+      [11, 35],
+      [35, 10],
+      [72, 13],
+      [89, 38],
+      [51, 55],
+    ],
+  },
+  {
+    key: 'foci_ellipse',
+    name: '焦点椭圆',
+    group: 'curves',
+    terms: '双焦点 椭圆 foci ellipse',
+    pts: [
+      [23, 32],
+      [77, 32],
+      [55, 10],
+    ],
+  },
+  {
+    key: 'quadbez',
+    name: '二次贝塞尔',
+    group: 'curves',
+    terms: '二阶 贝塞尔曲线 bezier quadratic',
+    pts: [
+      [9, 50],
+      [45, 1],
+      [90, 42],
+    ],
+  },
+  {
+    key: 'cubbez',
+    name: '三次贝塞尔',
+    group: 'curves',
+    terms: '三阶 贝塞尔曲线 bezier cubic',
+    pts: [
+      [8, 44],
+      [34, 0],
+      [64, 63],
+      [91, 15],
+    ],
+  },
+  { key: 'grid', name: '网格', group: 'axes', terms: '方格 格子 grid' },
+  { key: 'coord_system_2d', name: '二维坐标系', group: 'axes', terms: '平面 直角 坐标轴 二维 2d xy' },
+  {
+    key: 'quadrant_coord_system_2d',
+    name: '单象限坐标系',
+    group: 'axes',
+    terms: '第一象限 二维直角 coordinate 2d quadrant',
+  },
+  { key: 'coord_system_3d', name: '三维坐标系', group: 'axes', terms: '空间 三维立体 坐标轴 3d xyz' },
+];
+const classroomPresets = [
+  {
+    key: 'triangle',
+    name: '三角形',
+    builder: 'polygon',
+    pts: [
+      [50, 7],
+      [89, 54],
+      [11, 54],
+    ],
+  },
+  {
+    key: 'circle',
+    name: '圆',
+    builder: 'ellipse',
+    pts: [
+      [28, 9],
+      [72, 53],
+    ],
+  },
+  {
+    key: 'square',
+    name: '正方形',
+    builder: 'rectangle',
+    pts: [
+      [28, 9],
+      [72, 9],
+      [72, 53],
+      [28, 53],
+    ],
+  },
+];
+const catalogByKey = new Map([...catalogItems, ...classroomPresets].map((c) => [c.key, c]));
+
+function ellipseFromFoci(pts) {
+  const [a, b, p] = pts,
+    center = point((a.x + b.x) / 2, (a.y + b.y) / 2);
+  const focalDistance = distance(a, b) / 2;
+  const rx = Math.max(focalDistance + 0.05, (distance(a, p) + distance(b, p)) / 2);
+  return {
+    center,
+    rx,
+    ry: Math.max(0.2, Math.sqrt(Math.max(0, rx * rx - focalDistance * focalDistance))),
+    angle: Math.atan2(b.y - a.y, b.x - a.x),
+  };
+}
+function arrowPath(a, b) {
+  const len = distance(a, b) || 1,
+    ux = (b.x - a.x) / len,
+    uy = (b.y - a.y) / len;
+  const head = Math.min(len * 0.26, Math.max(8, len * 0.16));
+  const u = point(b.x - head * ux + head * 0.55 * uy, b.y - head * uy - head * 0.55 * ux);
+  const v = point(b.x - head * ux - head * 0.55 * uy, b.y - head * uy + head * 0.55 * ux);
+  return pathData([a, b]) + ' ' + pathData([u, b, v]);
+}
+function curvePath(key, pts) {
+  const coords = pts.map((p) => p.x + ' ' + p.y);
+  return 'M' + coords[0] + (key === 'quadbez' ? ' Q' : ' C') + coords.slice(1).join(' ');
+}
+function figureGlyph(item, compact = false) {
+  const pic = svg('svg', {
+    viewBox: '0 0 100 64',
+    'aria-hidden': 'true',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': compact ? 5 : 3,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  });
+  const pts = (item.pts || []).map(([x, y]) => point(x, y));
+  const addPath = (d, extra = {}) => pic.append(svg('path', { d, ...extra }));
+  const pin = (p) =>
+    pic.append(
+      svg('circle', { cx: p.x, cy: p.y, r: 3, fill: '#fffef8', stroke: 'currentColor', 'stroke-width': 1.9 })
+    );
+  const guide = (d) => addPath(d, { 'stroke-width': 1.7, 'stroke-dasharray': '3 4', opacity: 0.56 });
+  switch (item.key) {
+    case 'ellipse':
+    case 'circle': {
+      const [a, b] = pts;
+      pic.append(
+        svg('ellipse', {
+          cx: (a.x + b.x) / 2,
+          cy: (a.y + b.y) / 2,
+          rx: (b.x - a.x) / 2,
+          ry: (b.y - a.y) / 2,
+          fill: 'currentColor',
+          'fill-opacity': 0.055,
+        })
+      );
+      break;
+    }
+    case 'foci_ellipse': {
+      const f = ellipseFromFoci(pts);
+      pic.append(
+        svg('ellipse', {
+          cx: f.center.x,
+          cy: f.center.y,
+          rx: f.rx,
+          ry: f.ry,
+          fill: 'currentColor',
+          'fill-opacity': 0.04,
+        })
+      );
+      guide(pathData([pts[0], pts[2], pts[1]]));
+      pin(pts[0]);
+      pin(pts[1]);
+      break;
+    }
+    case 'quadbez':
+    case 'cubbez':
+      guide(pathData(item.key === 'quadbez' ? pts : pts.slice(0, 2)));
+      if (item.key === 'cubbez') guide(pathData(pts.slice(2)));
+      addPath(curvePath(item.key, pts));
+      pts.slice(1, -1).forEach(pin);
+      break;
+    case 'arrow':
+      addPath(arrowPath(pts[0], pts[1]));
+      break;
+    case 'grid':
+    case 'coord_system_2d':
+    case 'quadrant_coord_system_2d':
+    case 'coord_system_3d': {
+      const d = frameTemplates[item.key].map((line) => pathData(line.map(([x, y]) => point(x, y)))).join(' ');
+      addPath(d, { 'stroke-width': item.key === 'grid' ? 2.1 : 2.8 });
+      if (item.key !== 'grid') pin(item.key === 'quadrant_coord_system_2d' ? point(18, 52) : point(50, 32));
+      break;
+    }
+    default: {
+      const closed = ['rectangle', 'polygon', 'triangle', 'square'].includes(item.key);
+      addPath(
+        pathData(pts) + (closed ? ' Z' : ''),
+        closed ? { fill: 'currentColor', 'fill-opacity': 0.055 } : {}
+      );
+      if (!compact && ['polyline', 'line'].includes(item.key)) pts.forEach(pin);
+    }
+  }
+  return pic;
+}
+let catalogGroup = 'all',
+  placementKey = null,
+  cardPress = null;
+function renderCatalog() {
+  const query = $('catalog-search').value.trim().toLocaleLowerCase(),
+    list = $('catalog-list');
+  list.replaceChildren();
+  for (const [key, title] of Object.entries(families)) {
+    if (catalogGroup !== 'all' && key !== catalogGroup) continue;
+    const items = catalogItems.filter(
+      (item) =>
+        item.group === key && [item.name, item.key, item.terms].join(' ').toLocaleLowerCase().includes(query)
+    );
+    if (!items.length) continue;
+    const section = document.createElement('section');
+    section.className = 'catalog-section ' + key;
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    section.append(heading);
+    const grid = document.createElement('div');
+    grid.className = 'catalog-grid';
+    for (const item of items) {
+      const card = button('', () => pickComponent(item), 'component-card');
+      card.dataset.component = item.key;
+      const label = document.createElement('span');
+      label.textContent = item.name;
+      card.append(figureGlyph(item), label);
+      grid.append(card);
+    }
+    section.append(grid);
+    list.append(section);
+  }
+  if (!list.children.length) {
+    const empty = document.createElement('p');
+    empty.className = 'component-empty';
+    empty.textContent = '没有匹配的组件，试试其他名称或分类。';
+    list.append(empty);
+  }
+  document
+    .querySelectorAll('[data-group]')
+    .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.group === catalogGroup)));
+  list.scrollTop = 0;
+}
+function openCatalog(open) {
+  if (open) {
+    openDrawer(false);
+    cancelPlacement();
+    cancelCandidate();
+    $('ink-palette').hidden = true;
+  }
+  $('catalog').hidden = !open;
+  $('workspace').classList.toggle('catalog-open', open);
+  $('component-library').setAttribute('aria-expanded', String(open));
+  if (open) renderCatalog();
+}
+function clearPlacement() {
+  cardPress = null;
+  if (gesture?.mode === 'component') {
+    const { pointer } = gesture;
+    gesture = null;
+    if ($('board').hasPointerCapture(pointer)) $('board').releasePointerCapture(pointer);
+  }
+  if (placementKey) $('gesture').replaceChildren();
+  placementKey = null;
+  $('placement').hidden = true;
+  $('workspace').classList.remove('dragging-component');
+}
+function cancelPlacement() {
+  clearPlacement();
+  if (model.tool === 'component') setTool('select');
+}
+function pickComponent(item) {
+  openCatalog(false);
+  $('notice').hidden = true;
+  setTool('component');
+  placementKey = item.key;
+  model.selected = null;
+  renderSelected();
+  $('placement-name').textContent = item.name;
+  $('placement').hidden = false;
+  $('board').focus({ preventScroll: true });
+}
+function rectanglePoints(v) {
+  return [point(v.x, v.y), point(v.x + v.w, v.y), point(v.x + v.w, v.y + v.h), point(v.x, v.y + v.h)];
+}
+function placedGeometry(item, start, end, zoom) {
+  const dragged = distance(start, end) * zoom > 8,
+    square = ['circle', 'square'].includes(item.key);
+  const width = square ? 112 : 155,
+    height = square ? 112 : 100;
+  let v = dragged
+    ? box([start, end])
+    : { x: start.x - width / 2, y: start.y - height / 2, w: width, h: height };
+  if (dragged && square) {
+    const side = Math.max(8, Math.max(v.w, v.h));
+    v = {
+      x: end.x >= start.x ? start.x : start.x - side,
+      y: end.y >= start.y ? start.y : start.y - side,
+      w: side,
+      h: side,
+    };
+  }
+  const kind = item.key === 'rectangle' || item.key === 'square' ? 'rect' : item.key;
+  if (dragged && ['line', 'arrow'].includes(kind)) return { kind, pts: [start, end] };
+  v = { ...v, w: Math.max(10, v.w), h: Math.max(10, v.h) };
+  if (kind === 'ellipse' || kind === 'circle')
+    return { kind, pts: [point(v.x + v.w / 2, v.y + v.h / 2), point(v.x + v.w, v.y + v.h)] };
+  if (kind === 'rect' || item.group === 'axes') return { kind, pts: rectanglePoints(v) };
+  const pts = item.pts.map(([x, y]) => point(x, y));
+  const b = box(pts),
+    sx = v.w / (b.w || 1),
+    sy = v.h / (b.h || 1);
+  if (kind === 'foci_ellipse') {
+    const c = point(v.x + v.w / 2, v.y + v.h / 2),
+      rx = Math.max(v.w, v.h) / 2,
+      ry = Math.min(v.w, v.h) / 2;
+    const f = Math.sqrt(Math.max(0, rx * rx - ry * ry));
+    const vertical = v.h > v.w;
+    return {
+      kind,
+      pts: [
+        point(c.x - (vertical ? 0 : f), c.y - (vertical ? f : 0)),
+        point(c.x + (vertical ? 0 : f), c.y + (vertical ? f : 0)),
+        point(c.x + (vertical ? ry : 0), c.y - (vertical ? 0 : ry)),
+      ],
+    };
+  }
+  return { kind, pts: pts.map((p) => point(v.x + (p.x - b.x) * sx, v.y + (p.y - b.y) * sy)) };
+}
+function placedItem(g, end) {
+  const item = catalogByKey.get(g.key),
+    scale = $('world').getScreenCTM()?.a || 1;
+  // A palette drag carries a default-sized shape. A drag started on the board sizes it.
+  return {
+    type: 'shape',
+    ...placedGeometry(item, g.fromCatalog ? end : g.start, end, scale),
+    color: model.color,
+  };
+}
+function previewComponent(g, end) {
+  const layer = $('gesture');
+  layer.replaceChildren();
+  if (!end) return;
+  const ghost = objNode(placedItem(g, end));
+  ghost.removeAttribute('data-object');
+  ghost.setAttribute('opacity', '.6');
+  layer.append(ghost);
+}
+function overBoard(event) {
+  return $('board').contains(document.elementFromPoint(event.clientX, event.clientY));
+}
+
+// Keep ordinary clicks and vertical catalog scrolling until a drag is established.
+// Capture on the board so the same pen, touch or mouse continues after the sheet closes.
+$('catalog').addEventListener('pointerdown', (event) => {
+  const card = event.target.closest('[data-component], [data-preset]');
+  if (!card || !event.isPrimary || event.button !== 0 || gesture) return;
+  cardPress = {
+    pointer: event.pointerId,
+    key: card.dataset.component || card.dataset.preset,
+    x: event.clientX,
+    y: event.clientY,
+    scroll: card.closest('.catalog-scroll'),
+  };
+});
+document.addEventListener(
+  'pointermove',
+  (event) => {
+    if (gesture?.fromCatalog && gesture.pointer === event.pointerId) {
+      // WebView2 can drop capture when the source button is hidden. Keep tracking the
+      // original pointer across the document, including the header and the toolbar.
+      if (!event.buttons) {
+        openCatalog(true);
+      } else {
+        gesture.last = overBoard(event) ? local(event) : null;
+        drawGesture();
+      }
+      event.stopPropagation();
+      return;
+    }
+    if (cardPress?.pointer !== event.pointerId) return;
+    const { x, y, key, scroll } = cardPress;
+    const dx = event.clientX - x,
+      dy = event.clientY - y;
+    if (Math.hypot(dx, dy) < 8) return;
+    if (
+      event.pointerType === 'touch' &&
+      scroll &&
+      scroll.scrollHeight > scroll.clientHeight &&
+      Math.abs(dy) > Math.abs(dx)
+    )
+      return;
+    cardPress = null;
+    buttonTouch = null;
+    pickComponent(catalogByKey.get(key));
+    $('board').setPointerCapture(event.pointerId);
+    $('workspace').classList.add('dragging-component');
+    gesture = {
+      mode: 'component',
+      key,
+      fromCatalog: true,
+      pointer: event.pointerId,
+      last: overBoard(event) ? local(event) : null,
+      before: snapshot(),
+    };
+    drawGesture();
+  },
+  true
+);
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(
+    type,
+    (event) => {
+      if (cardPress?.pointer === event.pointerId) cardPress = null;
+      if (gesture?.fromCatalog && gesture.pointer === event.pointerId) {
+        event.stopPropagation();
+        if (type === 'pointercancel') openCatalog(true);
+        else finishBoardGesture(event);
+      }
+    },
+    true
+  );
+}
+window.addEventListener('blur', () => {
+  cardPress = null;
+  if (gesture?.fromCatalog) openCatalog(true);
+});
+
+function framePath(item) {
+  const [a, b, , d] = item.pts;
+  const project = ([x, y]) =>
+    point(
+      a.x + ((b.x - a.x) * x) / 100 + ((d.x - a.x) * y) / 64,
+      a.y + ((b.y - a.y) * x) / 100 + ((d.y - a.y) * y) / 64
+    );
+  return frameTemplates[item.kind].map((segment) => pathData(segment.map(project))).join(' ');
+}
+document.querySelectorAll('[data-group]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      catalogGroup = b.dataset.group;
+      renderCatalog();
+    })
+);
+$('catalog-search').addEventListener('input', renderCatalog);
+$('component-library').onclick = () => openCatalog($('catalog').hidden);
+$('catalog-close').onclick = () => {
+  openCatalog(false);
+  $('component-library').focus();
+};
+$('placement-cancel').onclick = () => {
+  cancelPlacement();
+  $('component-library').focus();
+};
+for (const item of classroomPresets) {
+  const b = button('', () => pickComponent(item), 'quick-figure');
+  b.dataset.preset = item.key;
+  b.append(figureGlyph(item, true), document.createTextNode(item.name));
+  $('quick-figures').append(b);
+}
+
 function openDrawer(open) {
+  if (open) {
+    openCatalog(false);
+    cancelPlacement();
+  }
   $('drawer').hidden = !open;
   $('workspace').classList.toggle('drawer-open', open);
   $('library').setAttribute('aria-expanded', String(open));
@@ -398,6 +920,7 @@ async function showPair() {
 }
 
 function setTool(tool) {
+  if (tool !== 'component') clearPlacement();
   cancelCandidate();
   model.tool = tool;
   $('board').dataset.tool = tool;
@@ -456,6 +979,12 @@ function spin(p, center, angle) {
   return point(center.x + x * cs - y * sn, center.y + x * sn + y * cs);
 }
 function bounds(item) {
+  if (item.kind === 'foci_ellipse') {
+    const { center, rx, ry, angle } = ellipseFromFoci(item.pts);
+    const w = Math.hypot(rx * Math.cos(angle), ry * Math.sin(angle)),
+      h = Math.hypot(rx * Math.sin(angle), ry * Math.cos(angle));
+    return { x: center.x - w, y: center.y - h, w: 2 * w, h: 2 * h };
+  }
   if (item.type === 'shape' && ['circle', 'ellipse'].includes(item.kind)) {
     const [a, b] = item.pts;
     const rx = Math.abs(b.x - a.x),
@@ -483,6 +1012,22 @@ function objNode(item) {
     });
   } else if (item.type === 'ink') {
     el = svg('path', { d: pathData(p), fill: 'none' });
+  } else if (item.kind === 'foci_ellipse') {
+    const f = ellipseFromFoci(p);
+    el = svg('ellipse', {
+      cx: f.center.x,
+      cy: f.center.y,
+      rx: f.rx,
+      ry: f.ry,
+      fill: 'none',
+      transform: 'rotate(' + (f.angle * 180) / Math.PI + ' ' + f.center.x + ' ' + f.center.y + ')',
+    });
+  } else if (item.kind === 'arrow') {
+    el = svg('path', { d: arrowPath(a, b), fill: 'none' });
+  } else if (item.kind === 'quadbez' || item.kind === 'cubbez') {
+    el = svg('path', { d: curvePath(item.kind, p), fill: 'none' });
+  } else if (catalogByKey.get(item.kind)?.group === 'axes') {
+    el = svg('path', { d: framePath(item), fill: 'none' });
   } else if (item.kind === 'ellipse' || item.kind === 'circle') {
     const rx = Math.abs(b.x - a.x),
       ry = item.kind === 'circle' ? rx : Math.abs(b.y - a.y);
@@ -500,11 +1045,14 @@ function objNode(item) {
     const v = bounds(item);
     el = svg('rect', { x: v.x, y: v.y, width: v.w, height: v.h, fill: 'none' });
   } else {
-    el = svg('path', { d: pathData(p) + (item.kind === 'triangle' ? 'Z' : ''), fill: 'none' });
+    el = svg('path', {
+      d: pathData(p) + (['triangle', 'polygon'].includes(item.kind) ? 'Z' : ''),
+      fill: 'none',
+    });
   }
   if (item.type !== 'image') {
     el.setAttribute('stroke', item.color);
-    el.setAttribute('stroke-width', '4.1');
+    el.setAttribute('stroke-width', item.kind === 'grid' ? '2.3' : '4.1');
     el.setAttribute('stroke-linejoin', 'round');
     el.setAttribute('stroke-linecap', 'round');
   }
@@ -531,6 +1079,25 @@ function renderSelected() {
     })
   );
   if (o.type !== 'shape') return;
+  if (['quadbez', 'cubbez', 'foci_ellipse'].includes(o.kind)) {
+    const p = o.pts,
+      guide =
+        o.kind === 'cubbez'
+          ? pathData(p.slice(0, 2)) + ' ' + pathData(p.slice(2))
+          : o.kind === 'foci_ellipse'
+            ? pathData([p[0], p[2], p[1]])
+            : pathData(p);
+    g.append(
+      svg('path', {
+        d: guide,
+        fill: 'none',
+        stroke: '#4c956e',
+        'stroke-width': 1.4,
+        'stroke-dasharray': '4 5',
+        'pointer-events': 'none',
+      })
+    );
+  }
   const handles =
     o.kind === 'circle' || o.kind === 'ellipse'
       ? [
@@ -806,7 +1373,9 @@ function drawGesture() {
   const g = $('gesture');
   g.replaceChildren();
   if (!gesture) return;
-  if (gesture.mode === 'geo') {
+  if (gesture.mode === 'component') {
+    previewComponent(gesture, gesture.last);
+  } else if (gesture.mode === 'geo') {
     const v = box([gesture.start, gesture.last]);
     g.append(
       svg('rect', {
@@ -860,7 +1429,7 @@ function moveSelection(p) {
     const q = spin(p, orig[0], -(o.angle || 0));
     if (i === 1) o.pts[1].x = orig[0].x + Math.max(4, Math.abs(q.x - orig[0].x));
     else o.pts[1].y = orig[0].y + Math.max(4, Math.abs(q.y - orig[0].y));
-  } else if (o.kind === 'rect' && orig.length === 4) {
+  } else if ((o.kind === 'rect' || catalogByKey.get(o.kind)?.group === 'axes') && orig.length === 4) {
     const anchor = orig[(i + 2) % 4],
       one = orig[(i + 1) % 4],
       two = orig[(i + 3) % 4],
@@ -880,7 +1449,7 @@ function moveSelection(p) {
   } else o.pts[i] = p;
 }
 $('board').addEventListener('pointerdown', (e) => {
-  if (gesture || e.button !== 0) return;
+  if (gesture || cardPress || !e.isPrimary || e.button !== 0) return;
   e.preventDefault();
   $('ink-palette').hidden = true;
   cancelCandidate();
@@ -888,7 +1457,9 @@ $('board').addEventListener('pointerdown', (e) => {
   const old = snapshot();
   const mode = model.tool;
   const handle = mode === 'select' ? handleAt(p) : undefined;
-  if (mode === 'select') {
+  if (mode === 'component' && placementKey) {
+    gesture = { mode, key: placementKey, start: p, last: p, before: old };
+  } else if (mode === 'select') {
     const item = handle !== undefined ? page().items.find((o) => o.id === model.selected) : objectAt(p);
     model.selected = item?.id || null;
     render();
@@ -921,23 +1492,46 @@ $('board').addEventListener('pointerdown', (e) => {
   $('board').setPointerCapture(e.pointerId);
   drawGesture();
 });
+$('board').addEventListener('pointerleave', () => {
+  if (placementKey && !gesture) $('gesture').replaceChildren();
+});
 $('board').addEventListener('pointermove', (e) => {
-  if (!gesture || gesture.pointer !== e.pointerId) return;
+  if (!gesture) {
+    if (placementKey && e.isPrimary && !e.buttons) {
+      const p = local(e);
+      previewComponent({ key: placementKey, start: p }, p);
+    }
+    return;
+  }
+  if (gesture.pointer !== e.pointerId) return;
   const p = local(e);
-  gesture.last = p;
+  gesture.last = gesture.fromCatalog && !overBoard(e) ? null : p;
   if (gesture.mode === 'pen') {
     gesture.points.push(p);
     drawGesture();
-  } else if (gesture.mode === 'geo') drawGesture();
+  } else if (gesture.mode === 'geo' || gesture.mode === 'component') drawGesture();
   else {
     moveSelection(p);
     render();
   }
 });
-$('board').addEventListener('pointerup', (e) => {
+function finishBoardGesture(e) {
   if (!gesture || gesture.pointer !== e.pointerId) return;
   const g = gesture,
     p = local(e);
+  if (g.mode === 'component') {
+    if (g.fromCatalog && !overBoard(e)) {
+      openCatalog(true);
+      return;
+    }
+    const item = placedItem(g, p);
+    item.id = ++id;
+    page().items.push(item);
+    model.selected = item.id;
+    setTool('select');
+    record(g.before);
+    notify('已放置' + catalogByKey.get(g.key).name);
+  }
   if (g.mode === 'pen') {
     g.points.push(p);
     if (g.points.length === 2 && distance(g.points[0], p) < 1) g.points[1] = point(p.x + 0.1, p.y + 0.1);
@@ -952,9 +1546,14 @@ $('board').addEventListener('pointerup', (e) => {
   drawGesture();
   if (g.mode === 'geo') convert(box([g.start, p]));
   render();
-});
-$('board').addEventListener('pointercancel', () => {
-  if (!gesture) return;
+}
+$('board').addEventListener('pointerup', finishBoardGesture);
+$('board').addEventListener('pointercancel', (e) => {
+  if (!gesture || gesture.pointer !== e.pointerId) return;
+  if (gesture.fromCatalog) {
+    openCatalog(true);
+    return;
+  }
   const old = JSON.parse(gesture.before);
   model.pages = old.pages;
   model.page = old.page;
@@ -1030,6 +1629,7 @@ function lessonLayer(p) {
 }
 function loadDocument(data) {
   if (!data) return;
+  cancelPlacement();
   model.pages = data.pages;
   model.page = data.page;
   model.selected = null;
@@ -1090,6 +1690,7 @@ $('full').onclick = () =>
     .catch(report);
 function switchPage(n) {
   if (n < 0 || n >= model.pages.length) return;
+  cancelPlacement();
   model.page = n;
   model.selected = null;
   cancelCandidate();
@@ -1153,10 +1754,16 @@ document.addEventListener(
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     cancelCandidate();
+    cancelPlacement();
     closeModal();
+    if (!$('catalog').hidden) {
+      openCatalog(false);
+      $('component-library').focus();
+    }
     openDrawer(false);
     $('ink-palette').hidden = true;
   }
+  if (e.target.matches('input,textarea,[contenteditable=true]')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     if (e.shiftKey) $('redo').click();
@@ -1169,4 +1776,5 @@ render();
 native('open').then(loadDocument).catch(report);
 refreshClassroom();
 setInterval(refreshClassroom, 700);
+if (location.hash === '#components') openCatalog(true);
 new ResizeObserver(renderSelected).observe($('paper'));
