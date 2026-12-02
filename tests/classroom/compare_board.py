@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 from PIL import Image, ImageChops
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 def capture(page, width, height, destination, label):
@@ -71,6 +71,10 @@ def main():
     with sync_playwright() as api:
         browser = api.chromium.connect_over_cdp(args.cdp)
         page = next(p for ctx in browser.contexts for p in ctx.pages if p.url == "http://classroom.localhost/index.html")
+        # The design PNGs show the window's normal-state control.
+        if page.evaluate("native('windowState')"):
+            page.locator("#full").click()
+            expect(page.locator("#full")).to_have_attribute("aria-label", "最大化窗口")
         url = page.url
         def serve_design(route):
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)

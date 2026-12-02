@@ -23,6 +23,8 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .icon { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none }
 .header { height:72px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 25px; background:var(--chrome); border-bottom:1px solid #d6ddcf; position:relative; z-index:8 }
 .brand,.context,.top-actions,.text-btn,.controls,.dock,.choice,.row-title,.panel-title,.filter,.zoom,.stepper { display:flex; align-items:center }
+.header { -webkit-app-region:drag; app-region:drag; user-select:none }
+.header button { -webkit-app-region:no-drag; app-region:no-drag }
 .brand { gap:12px; flex:none }
 .brand-mark { display:grid; place-items:center; width:39px; height:39px }
 .brand-mark img { display:block; width:100%; height:100% }
@@ -165,14 +167,14 @@ button:not(:disabled):hover { background-color:#edf3ec }
 <body>
 <header class="header">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true"><img alt="" src="/ola.svg"></span>
+    <span class="brand-mark" aria-hidden="true"><img alt="" src="/ola.svg" draggable="false"></span>
     <span class="brand-name">欧拉白板</span><button id="doc-menu" class="context" aria-label="板书文件" title="板书文件"><span class="compact-caption">八年级数学 · 随堂板书</span><i data-icon="menu"></i></button>
   </div>
   <nav class="top-actions" aria-label="教室与资料">
     <button class="text-btn network" id="pair" title="课堂连接与配对"><span class="lamp"></span><span>课堂连接</span></button>
     <button class="text-btn library-btn" id="library" aria-controls="drawer" aria-expanded="false"><i data-icon="folder"></i>资料库 <span class="pill-count">0</span></button>
     <button class="text-btn components-btn" id="component-library" aria-controls="catalog" aria-expanded="false"><i data-icon="components"></i>组件库</button>
-    <button class="icon-btn" id="full" aria-label="进入全屏" title="全屏"><i data-icon="fullscreen"></i></button>
+    <button class="icon-btn" id="full" aria-label="最大化窗口" title="最大化窗口"><i data-icon="fullscreen"></i></button>
   </nav>
 </header>
 <main id="workspace">

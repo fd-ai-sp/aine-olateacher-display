@@ -8,6 +8,7 @@ const icons = {
   menu: '<path d="m6 9 6 6 6-6"></path>',
   folder:
     '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path>',
+  restore: '<path d="M7.2 3.6h13.2v13.2"/><path d="M3.6 7.2h13.2v13.2H3.6z"/>',
   fullscreen:
     '<path d="M8 3H5a2 2 0 0 0-2 2v3"></path><path d="M21 8V5a2 2 0 0 0-2-2h-3"></path><path d="M3 16v3a2 2 0 0 0 2 2h3"></path><path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>',
   cursor:
@@ -1684,10 +1685,14 @@ $('modal-close').onclick = closeModal;
 $('modal').addEventListener('click', (e) => {
   if (e.target === $('modal')) closeModal();
 });
-$('full').onclick = () =>
-  native('fullscreen')
-    .then((active) => $('full').setAttribute('aria-label', active ? '退出全屏' : '进入全屏'))
-    .catch(report);
+window.classroomWindowState = (expanded) => {
+  const button = $('full');
+  const label = expanded ? '还原窗口' : '最大化窗口';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = svgIcon(expanded ? 'restore' : 'fullscreen');
+};
+$('full').onclick = () => native('toggleMaximize').catch(report);
 function switchPage(n) {
   if (n < 0 || n >= model.pages.length) return;
   cancelPlacement();
@@ -1752,6 +1757,11 @@ document.addEventListener(
   { passive: false }
 );
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F11') {
+    e.preventDefault();
+    if (!e.repeat) native('fullscreen').catch(report);
+    return;
+  }
   if (e.key === 'Escape') {
     cancelCandidate();
     cancelPlacement();
@@ -1773,6 +1783,7 @@ document.addEventListener('keydown', (e) => {
 listFiles();
 setTool('pen');
 render();
+native('windowState').then(window.classroomWindowState).catch(report);
 native('open').then(loadDocument).catch(report);
 refreshClassroom();
 setInterval(refreshClassroom, 700);

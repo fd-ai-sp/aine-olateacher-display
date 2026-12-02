@@ -26,6 +26,16 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongW, STYLESTRUCT, SetWindowLongW, WM_NCDESTROY, WM_STYLECHANGING,
+            WS_MAXIMIZEBOX,
+        },
+    },
+};
 use wry::{
     Rect, WebContext, WebView, WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize},
@@ -194,6 +204,27 @@ impl HasWindowHandle for Parent {
     }
 }
 
+// GTK's undecorated window omits WS_MAXIMIZEBOX and reapplies its styles on restore.
+// Keep the system maximize command available to the native WebView2 caption hit regions.
+unsafe extern "system" fn keep_caption_style(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE {
+            // For this message Windows supplies a writable STYLESTRUCT for this HWND.
+            (*(lparam as *mut STYLESTRUCT)).styleNew |= WS_MAXIMIZEBOX;
+        } else if message == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(keep_caption_style), id);
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
 #[derive(Deserialize)]
 struct Command {
     id: u64,
@@ -209,6 +240,16 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
             .downcast()
             .map_err(|_| anyhow::anyhow!("缺少 Windows 窗口"))?,
     );
+    // Both calls execute on the GTK thread while the realized parent surface owns its HWND.
+    unsafe {
+        let hwnd = parent.0.handle().0 as HWND;
+        ensure!(
+            SetWindowSubclass(hwnd, Some(keep_caption_style), 1, 0) != 0,
+            "无法启用窗口标题栏"
+        );
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        SetWindowLongW(hwnd, GWL_STYLE, style | WS_MAXIMIZEBOX as i32);
+    }
     let icon = gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
         "../data/classroom/ola.png"
     )))?;
@@ -273,18 +314,24 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
             let weak_view = weak_view.clone();
             let window = weak_window.clone();
             glib::spawn_future_local(async move {
-                let result = if cmd.action == "fullscreen" {
-                    window.upgrade().context("白板已关闭").map(|w| {
-                        let next = !w.is_fullscreen();
-                        if next {
-                            w.fullscreen()
-                        } else {
-                            w.unfullscreen()
-                        };
-                        json!(next)
-                    })
-                } else {
-                    blocking::unblock(move || rpc.call(&cmd.action, &cmd.args)).await
+                let result = match cmd.action.as_str() {
+                    "windowState" | "toggleMaximize" | "fullscreen" => {
+                        window.upgrade().context("白板已关闭").map(|w| {
+                            match cmd.action.as_str() {
+                                "toggleMaximize" if w.is_fullscreen() => {
+                                    w.unfullscreen();
+                                    w.unmaximize();
+                                }
+                                "toggleMaximize" if w.is_maximized() => w.unmaximize(),
+                                "toggleMaximize" => w.maximize(),
+                                "fullscreen" if w.is_fullscreen() => w.unfullscreen(),
+                                "fullscreen" => w.fullscreen(),
+                                _ => {}
+                            }
+                            json!(w.is_maximized() || w.is_fullscreen())
+                        })
+                    }
+                    _ => blocking::unblock(move || rpc.call(&cmd.action, &cmd.args)).await,
                 };
                 let (ok, value) = match result {
                     Ok(v) => (true, v),
@@ -304,6 +351,20 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
         .with_url(format!("{ORIGIN}/index.html"))
         .build_as_child(&parent)?;
     *view.borrow_mut() = Some(web);
+    // Snap, caption double-clicks and system shortcuts can change the native state independently of the button.
+    let notify_window_state = {
+        let view = Rc::downgrade(&view);
+        move |w: &ApplicationWindow| {
+            if let Some(view) = view.upgrade()
+                && let Some(web) = view.borrow().as_ref()
+            {
+                let expanded = w.is_maximized() || w.is_fullscreen();
+                let _ = web.evaluate_script(&format!("window.classroomWindowState?.({expanded})"));
+            }
+        }
+    };
+    window.connect_maximized_notify(notify_window_state.clone());
+    window.connect_fullscreened_notify(notify_window_state);
     let weak = window.downgrade();
     let last = Cell::new((0, 0, 0));
     glib::timeout_add_local(Duration::from_millis(80), move || {
