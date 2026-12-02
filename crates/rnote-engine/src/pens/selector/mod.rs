@@ -1,4 +1,7 @@
 // Modules
+mod classroom;
+pub mod geometry_fit;
+pub use classroom::bitmap_outline;
 mod penevents;
 
 // Imports
@@ -37,6 +40,7 @@ pub(super) enum ResizeCorner {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ModifyState {
     Idle,
+    GeometryHandle(usize),
     Translate {
         start_pos: Vector2,
         current_pos: Vector2,
@@ -347,7 +351,7 @@ impl DrawableOnDoc for Selector {
                             );
                         }
                     }
-                    SelectorStyle::Rectangle => {
+                    SelectorStyle::Rectangle | SelectorStyle::Geometry => {
                         if let Some(first) = path.first()
                             && let Some(last) = path.last()
                         {
@@ -436,6 +440,13 @@ impl DrawableOnDoc for Selector {
                     engine_view.document.config.background.color,
                 )?;
 
+                if engine_view.config.pens_config.selector_config.style == SelectorStyle::Geometry {
+                    for pos in classroom::handles(engine_view.store, selection) {
+                        let node = kurbo::Circle::new(pos.to_kurbo_point(), 7. / total_zoom);
+                        cx.fill(node, &piet::Color::WHITE);
+                        cx.stroke(node, &piet::Color::rgb8(22, 112, 88), 2. / total_zoom);
+                    }
+                }
                 match modify_state {
                     ModifyState::Rotate {
                         rotation_center,
@@ -485,7 +496,7 @@ impl Selector {
             SelectorStyle::Polygon | SelectorStyle::Single | SelectorStyle::IntersectingPath => {
                 path.push(element);
             }
-            SelectorStyle::Rectangle => {
+            SelectorStyle::Rectangle | SelectorStyle::Geometry => {
                 path.push(element);
 
                 if path.len() > 2 {

@@ -604,9 +604,7 @@ impl RnAppWindow {
         let title = canvas.doc_title_display();
         let subtitle = canvas.doc_folderpath_display();
 
-        self.set_title(Some(
-            &(title.clone() + " - " + config::APP_NAME_CAPITALIZED),
-        ));
+        self.set_title(Some(&format!("{title} - 欧拉白板")));
 
         self.main_header()
             .main_title_unsaved_indicator()
@@ -621,7 +619,7 @@ impl RnAppWindow {
                 .remove_css_class("unsaved_changes");
         }
 
-        self.main_header().main_title().set_title(&title);
+        self.main_header().main_title().set_title(&format!("欧拉白板 · {title}"));
         self.main_header().main_title().set_subtitle(&subtitle);
     }
 

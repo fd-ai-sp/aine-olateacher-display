@@ -2,6 +2,7 @@
 rnote_engine_sources = files(
     'audioplayer.rs',
     'camera.rs',
+    'classroom_document.rs',
     'document/background.rs',
     'document/config.rs',
     'document/format.rs',
@@ -42,6 +43,8 @@ rnote_engine_sources = files(
     'pens/pensconfig/shaperconfig.rs',
     'pens/pensconfig/toolsconfig.rs',
     'pens/pensconfig/typewriterconfig.rs',
+    'pens/selector/classroom.rs',
+    'pens/selector/geometry_fit.rs',
     'pens/selector/mod.rs',
     'pens/selector/penevents.rs',
     'pens/shaper.rs',

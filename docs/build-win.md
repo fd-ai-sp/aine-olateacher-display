@@ -88,6 +88,18 @@ meson install -C _mesonbuild
 The installed binary can now be executed. It is located at `C:\msys64\ucrt64\bin\rnote.exe` and depends on the
 environment provided by MSYS2, so it is not portable.
 
+## Windows classroom sample
+
+The classroom opens when the GUI starts without arguments. It uses Microsoft Edge WebView2 and the Windows fonts for the approved classroom design. Launching a saved classroom `.rnote` also opens this view. Board saves and verified receipts are kept under the user's local application data directory in `OlaTeacherDisplay`.
+
+After configuring Meson, compile the GUI with Cargo using the Windows GNU toolchain and the UCRT64 environment above. The following PowerShell command packages an existing x64 binary with its GTK libraries, WebView2 loader, schemas, translations and licenses. Set the three input paths to the outputs of that build.
+
+```powershell
+python build-aux/portable_classroom.py --binary target/release/rnote.exe --meson-build _mesonbuild --ucrt-prefix C:/msys64/ucrt64 --output target/classroom/OlaWhiteboard-P0-Windows-x64
+```
+
+Open `bin/OlaWhiteboard.exe` inside the extracted package. The classroom WebView2 runtime must be installed on the target Windows device.
+
 ## Building the Installer
 
 In order to build the installer, run the commands below.

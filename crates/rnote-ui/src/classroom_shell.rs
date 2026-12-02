@@ -1,0 +1,355 @@
+//! GTK owns the Windows window. Its WebView2 child renders the signed-off board in CSS pixels.
+use anyhow::{Context, Result, bail, ensure};
+use classroom_link::{Classroom, Inbox, SavedFile};
+use gtk4::{Application, ApplicationWindow, glib, prelude::*};
+use p2d::{bounding_volume::Aabb, math::Vector2};
+use raw_window_handle::{
+    HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+};
+use rnote_engine::classroom_document;
+use rnote_engine::{
+    pens::selector::{
+        bitmap_outline,
+        geometry_fit::{self, Figure},
+    },
+    strokes::{BitmapImage, resize::ImageSizeOption},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    num::NonZeroIsize,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
+use wry::{
+    Rect, WebContext, WebView, WebViewBuilder,
+    dpi::{LogicalPosition, LogicalSize},
+};
+
+const ORIGIN: &str = "http://classroom.localhost";
+const INDEX: &[u8] = include_bytes!("../data/classroom/index.html");
+const BOARD_JS: &[u8] = include_bytes!("../data/classroom/board.js");
+
+struct Host {
+    link: Option<Arc<Classroom>>,
+    offline: Option<Inbox>,
+    doc: PathBuf,
+    images: Mutex<HashMap<String, Vec<u8>>>,
+    file_lock: Mutex<()>,
+}
+impl Host {
+    fn files(&self) -> Result<Vec<SavedFile>> {
+        if let Some(link) = &self.link {
+            link.inbox.saved()
+        } else {
+            self.offline
+                .as_ref()
+                .context("资料库被其他白板占用")?
+                .saved()
+        }
+    }
+    fn file(&self, id: &str) -> Result<SavedFile> {
+        self.files()?
+            .into_iter()
+            .find(|f| f.id == id)
+            .context("资料未保存或已移除")
+    }
+    fn image(&self, id: &str) -> Result<(String, Vec<u8>)> {
+        if let Some(bytes) = self.images.lock().unwrap().get(id) {
+            return Ok(("image/png".into(), bytes.clone()));
+        }
+        let f = self.file(id)?;
+        ensure!(
+            matches!(f.content_type.as_str(), "image/png" | "image/jpeg"),
+            "资料类型不是图片"
+        );
+        Ok((f.content_type, std::fs::read(f.path)?))
+    }
+    fn resource(&self, path: &str) -> (u16, String, Cow<'static, [u8]>) {
+        match path {
+            "/" | "/index.html" => (200, "text/html; charset=utf-8".into(), Cow::Borrowed(INDEX)),
+            "/board.js" => (
+                200,
+                "text/javascript; charset=utf-8".into(),
+                Cow::Borrowed(BOARD_JS),
+            ),
+            "/ola.svg" => (
+                200,
+                "image/svg+xml".into(),
+                Cow::Borrowed(include_bytes!("../data/classroom/ola.svg")),
+            ),
+            _ => match path
+                .strip_prefix("/assets/")
+                .and_then(|id| self.image(id).ok())
+            {
+                Some((mime, data)) => (200, mime, Cow::Owned(data)),
+                None => (404, "text/plain".into(), Cow::Borrowed(b"")),
+            },
+        }
+    }
+    fn call(&self, action: &str, args: &Value) -> Result<Value> {
+        let link = || self.link.as_ref().context("局域网接收服务未启动");
+        let asset = || args["id"].as_str().context("缺少资料编号");
+        match action {
+            "state"=>Ok(json!({"online":self.link.is_some(),"revision":self.link.as_ref().map_or(0,|s|s.received.load(Ordering::Relaxed)),"pending":self.link.as_ref().and_then(|s|s.pairings.lock().unwrap().pending_name().map(str::to_owned))})),
+            "files"=>Ok(Value::Array(self.files()?.into_iter().map(|f|{
+                let (ty,kind)=match f.content_type.as_str() {"image/png"|"image/jpeg"=>("image","image"),"text/html"=>("doc","html"),_=>("doc","pdf")};
+                json!({"id":f.id,"name":f.display_name,"sender":f.sender_name,"savedAt":f.saved_at,"type":ty,"kind":kind})
+            }).collect())),
+            "connection"=>{
+                let addresses=self.link.as_ref().map(|l|{
+                    let mut addresses=if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|a|!a.is_loopback() && a.ip().is_ipv4()).map(|a|format!("{}:{}",a.ip(),l.port)).collect::<Vec<_>>();
+                    addresses.sort();addresses.dedup();addresses
+                }).unwrap_or_default();
+                Ok(json!({"name":std::env::var("COMPUTERNAME").unwrap_or_else(|_|"欧拉白板".into()),"fingerprint":self.link.as_ref().map(|s|s.fingerprint.as_str()).unwrap_or(""),"addresses":addresses}))
+            }
+            "code"=>Ok(json!(link()?.pairings.lock().unwrap().issue_code())),
+            "decide"=>{link()?.pairings.lock().unwrap().decide(args["allow"].as_bool().context("缺少配对决定")?);Ok(Value::Null)}
+            "teachingPage"=>{
+                let f=self.file(asset()?)?;
+                ensure!(f.content_type=="text/html","请选择教学网页");
+                Ok(json!(std::fs::read_to_string(f.path)?))
+            }
+            "openFile"=>{
+                let f=self.file(asset()?)?;
+                ensure!(f.content_type=="application/pdf","请选择 PDF");
+                open::that(f.path)?;Ok(Value::Null)
+            }
+            "fitInk"=>{
+                let strokes:Vec<Vec<[f64;2]>>=serde_json::from_value(args["strokes"].clone())?;
+                let figures=geometry_fit::recognize_ink(&strokes);
+                Ok(fit_result(figures,strokes.first().and_then(|s|s.first()).copied()))
+            }
+            "fitImage"=>{
+                #[derive(Deserialize)]struct Bounds{x:f64,y:f64,w:f64,h:f64}
+                let b:Bounds=serde_json::from_value(args["bounds"].clone())?;
+                let r:Bounds=serde_json::from_value(args["region"].clone())?;
+                let (_,bytes)=self.image(asset()?)?;
+                let bitmap=BitmapImage::from_image_bytes(&bytes,Vector2::new(b.x,b.y),ImageSizeOption::ImposeSize(Vector2::new(b.w,b.h)))?;
+                let area=Aabb::new(Vector2::new(r.x,r.y),Vector2::new(r.x+r.w,r.y+r.h));
+                Ok(fit_result(bitmap_outline(&bitmap,area),None))
+            }
+            "save"=>{
+                let _file=self.file_lock.lock().unwrap();
+                let lessons:Vec<Option<String>>=serde_json::from_value(args["lessons"].clone())?;
+                classroom_document::save(&self.doc,&args["scene"],&lessons,&|id|self.image(id).map(|(_,b)|b))?;
+                Ok(Value::Null)
+            }
+            "open"=>{
+                let _file=self.file_lock.lock().unwrap();
+                if !self.doc.is_file(){return Ok(Value::Null);}
+                let (scene,images)=classroom_document::open(&self.doc)?;
+                self.images.lock().unwrap().extend(images);Ok(scene)
+            }
+            _=>bail!("未知白板操作"),
+        }
+    }
+}
+
+fn fit_result(figures: Vec<Figure>, start: Option<[f64; 2]>) -> Value {
+    let pt = |p: [f64; 2]| json!({"x":p[0],"y":p[1]});
+    match figures.as_slice() {
+        [Figure::Triangle(vertices)] => {
+            let mut v = *vertices;
+            if let Some(start) = start {
+                let dist = |p: [f64; 2]| (p[0] - start[0]).hypot(p[1] - start[1]);
+                let first = (0..3)
+                    .min_by(|&a, &b| dist(v[a]).total_cmp(&dist(v[b])))
+                    .unwrap();
+                v.rotate_left(first);
+                // Follow the writing direction for a stable path and the order of the handles.
+                if v[1][0] > v[2][0] {
+                    v.swap(1, 2);
+                }
+            }
+            json!({"kind":"triangle","pts":v.map(pt)})
+        }
+        [Figure::Oval { center, radii }] => {
+            json!({"kind":"circle","pts":[pt(*center),pt([center[0]+radii[0],center[1]+radii[1]])]})
+        }
+        _ => Value::Null,
+    }
+}
+
+struct Parent(gdk4_win32::Win32Surface);
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let handle =
+            NonZeroIsize::new(self.0.handle().0 as isize).ok_or(HandleError::Unavailable)?;
+        // The GTK surface is kept alive for the lifetime of this borrow on the GUI thread.
+        Ok(unsafe {
+            WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(handle)))
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Command {
+    id: u64,
+    action: String,
+    args: Value,
+}
+
+fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Result<()> {
+    let parent = Parent(
+        window
+            .surface()
+            .context("无法取得窗口")?
+            .downcast()
+            .map_err(|_| anyhow::anyhow!("缺少 Windows 窗口"))?,
+    );
+    let icon = gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
+        "../data/classroom/ola.png"
+    )))?;
+    if let Ok(toplevel) = parent
+        .0
+        .clone()
+        .upcast::<gtk4::gdk::Surface>()
+        .downcast::<gtk4::gdk::Toplevel>()
+    {
+        toplevel.set_icon_list(&[icon]);
+    }
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "欧拉白板".into());
+    let link = Classroom::start(&root, ([0, 0, 0, 0], 42831).into(), name)
+        .map_err(|err| tracing::warn!("classroom receiver: {err}"))
+        .ok();
+    let offline = if link.is_none() {
+        Inbox::open(&root.join("received"), "offline").ok()
+    } else {
+        None
+    };
+    let host = Arc::new(Host {
+        link,
+        offline,
+        doc: doc.unwrap_or_else(|| root.join("随堂板书.rnote")),
+        images: Mutex::default(),
+        file_lock: Mutex::new(()),
+    });
+    let rpc = host.clone();
+    let view: Rc<RefCell<Option<WebView>>> = Rc::default();
+    let weak_view = Rc::downgrade(&view);
+    let weak_window = window.downgrade();
+    let mut context = WebContext::new(Some(root.join("webview")));
+    let web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("classroom".into(), move |_, req| {
+            let (status, ty, bytes) = host.resource(req.uri().path());
+            wry::http::Response::builder()
+                .status(status)
+                .header("Content-Type", ty)
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes)
+                .unwrap()
+        })
+        .with_navigation_handler(|url| {
+            matches!(
+                url.as_str(),
+                "http://classroom.localhost/"
+                    | "http://classroom.localhost/index.html"
+                    | "classroom://localhost/index.html"
+                    | "about:blank"
+                    | "about:srcdoc"
+            )
+        })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_ipc_handler(move |req| {
+            if req.uri().authority().map(|s| s.as_str()) != Some("classroom.localhost") {
+                return;
+            }
+            let Ok(cmd) = serde_json::from_str::<Command>(req.body()) else {
+                return;
+            };
+            let rpc = rpc.clone();
+            let weak_view = weak_view.clone();
+            let window = weak_window.clone();
+            glib::spawn_future_local(async move {
+                let result = if cmd.action == "fullscreen" {
+                    window.upgrade().context("白板已关闭").map(|w| {
+                        let next = !w.is_fullscreen();
+                        if next {
+                            w.fullscreen()
+                        } else {
+                            w.unfullscreen()
+                        };
+                        json!(next)
+                    })
+                } else {
+                    blocking::unblock(move || rpc.call(&cmd.action, &cmd.args)).await
+                };
+                let (ok, value) = match result {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, json!(e.to_string())),
+                };
+                if let Some(view) = weak_view.upgrade()
+                    && let Some(web) = view.borrow().as_ref()
+                {
+                    let _ = web.evaluate_script(&format!(
+                        "window.classroomReply?.({},{ok},{value})",
+                        cmd.id
+                    ));
+                }
+            });
+        })
+        .with_hotkeys_zoom(false)
+        .with_url(format!("{ORIGIN}/index.html"))
+        .build_as_child(&parent)?;
+    *view.borrow_mut() = Some(web);
+    let weak = window.downgrade();
+    let last = Cell::new((0, 0, 0));
+    glib::timeout_add_local(Duration::from_millis(80), move || {
+        let Some(w) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let size = (w.width(), w.height(), w.scale_factor());
+        if size.0 > 0
+            && size.1 > 0
+            && last.replace(size) != size
+            && let Some(web) = view.borrow().as_ref()
+        {
+            let _ = web.set_bounds(Rect {
+                position: LogicalPosition::new(0, 0).into(),
+                size: LogicalSize::new(size.0, size.1).into(),
+            });
+        }
+        glib::ControlFlow::Continue
+    });
+    Ok(())
+}
+
+pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
+    let app = Application::builder()
+        .application_id("cn.olateacher.Whiteboard")
+        .build();
+    if doc.is_some() {
+        app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    }
+    app.connect_activate(move |app| {
+        if let Some(w) = app.active_window() {
+            w.present();
+            return;
+        }
+        let w = ApplicationWindow::builder()
+            .application(app)
+            .title("欧拉白板")
+            .decorated(false)
+            .default_width(1280)
+            .default_height(720)
+            .build();
+        w.maximize();
+        w.present();
+        let root = glib::user_data_dir().join("OlaTeacherDisplay");
+        if let Err(e) = attach(&w, root, doc.clone()) {
+            let message = gtk4::Label::new(Some(&format!(
+                "打开欧拉白板失败，请检查 Microsoft Edge WebView2 运行时。\n{e}"
+            )));
+            message.set_wrap(true);
+            w.set_child(Some(&message));
+            tracing::error!("classroom window: {e}");
+        }
+    });
+    app.run_with_args::<&str>(&["欧拉白板"])
+}

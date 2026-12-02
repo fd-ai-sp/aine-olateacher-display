@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" type="image/svg+xml" href="/ola.svg">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+<title>欧拉白板</title>
+<style>
+:root {
+  color-scheme: light; --paper:#fcfaf3; --ink:#20342d; --teal:#126650; --green:#168567;
+  --line:#d6dfd6; --muted:#576960; --soft:#e3f2e9; --amber:#dca548;
+  --drawer:354px; --chrome:#fffefa;
+  font-family:Inter,"Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+}
+* { box-sizing:border-box }
+body { margin:0; height:100dvh; min-height:470px; overflow:hidden; background:var(--paper); color:var(--ink) }
+button { border:0; padding:0; background:transparent; color:inherit; font:inherit; cursor:pointer; touch-action:manipulation }
+button:focus-visible,a:focus-visible { outline:3px solid #d19326; outline-offset:2px }
+button:disabled { color:#a7b2a8; cursor:default }
+button:not(:disabled):hover { background-color:#edf3ec }
+[hidden] { display:none !important }
+.icon { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.header { height:72px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 25px; background:var(--chrome); border-bottom:1px solid #d6ddcf; position:relative; z-index:8 }
+.brand,.context,.top-actions,.text-btn,.controls,.dock,.choice,.row-title,.panel-title,.filter,.zoom,.stepper { display:flex; align-items:center }
+.brand { gap:12px; flex:none }
+.brand-mark { display:grid; place-items:center; width:39px; height:39px }
+.brand-mark img { display:block; width:100%; height:100% }
+.brand-name { font-size:22px; font-weight:750; letter-spacing:.04em }
+.context { margin-left:9px; padding:0 12px 0 18px; border-left:1px solid var(--line); gap:8px; min-height:48px; font-size:15px; color:var(--muted) }
+.context .icon { width:15px; height:15px }
+@media(max-width:980px){.compact-caption{display:none}}
+.top-actions { gap:12px }
+.text-btn { justify-content:center; min-height:48px; padding:0 13px; gap:8px; border-radius:12px; white-space:nowrap; font-size:15px; font-weight:600 }
+.network { color:#426b58; font-weight:500 }
+.lamp { width:8px; height:8px; border-radius:50%; background:#298256; box-shadow:0 0 0 4px #e3f1e4; margin-right:4px }
+.library-btn { border:1px solid #c3d8c6; background:#eef5ec; color:#215b41 }
+.pill-count { min-width:22px; height:22px; display:grid; place-items:center; padding:0 5px; border-radius:7px; background:#d1e7d6; font-size:12px; font-weight:700 }
+.icon-btn { min-width:48px; height:48px; display:inline-grid; place-items:center; border-radius:11px }
+#workspace { height:calc(100% - 72px); position:relative; isolation:isolate; overflow:hidden; background-color:var(--paper); background-image:radial-gradient(circle,#bdc9b78c 1px,transparent 1.15px); background-size:22px 22px }
+#paper { position:absolute; inset:0 0 93px 0 }
+#workspace.drawer-open #paper { right:calc(var(--drawer) + 12px) }
+#board { display:block; width:100%; height:100%; touch-action:none; user-select:none; -webkit-user-select:none }
+#world, #world * { pointer-events:none }
+#board[data-tool="pen"],#board[data-tool="geo"] { cursor:crosshair }
+#board[data-tool="eraser"] { cursor:cell }
+.lesson-title { font-family:KaiTi,STKaiti,"Microsoft YaHei",serif; font-size:58px; font-weight:700; fill:#263b30 }
+.lesson-ink { font-family:KaiTi,STKaiti,"Microsoft YaHei",serif; font-size:30px; fill:#354738 }
+.math-ink { font-family:"Cambria Math",Georgia,KaiTi,serif; font-size:33px; font-style:italic; fill:#25443b }
+.letter { font-family:"Cambria Math",Georgia,serif; font-size:32px; font-style:italic; fill:#314a3b }
+.annotation { font-family:"Cambria Math",Georgia,serif; font-size:25px; font-style:italic; fill:#876120 }
+.foot { position:absolute; bottom:0; height:94px; left:0; right:0; z-index:5; display:grid; grid-template-columns:1fr auto 1fr; align-items:end; padding:0 18px 16px; gap:8px; pointer-events:none }
+.foot > * { pointer-events:auto }
+.controls,.dock,.mini-pop,.resource-panel { background:var(--chrome); border:1px solid #cfd9cc; box-shadow:0 4px 15px #2d483515,0 1px 3px #2d48350c }
+.controls { border-radius:15px; height:52px; padding:0 2px; gap:0; justify-self:start }
+.controls .icon-btn { min-width:48px; width:48px }
+.controls .icon { width:19px; height:19px }
+.page-number,.zoom-number { text-align:center; font-size:14px; font-variant-numeric:tabular-nums; font-weight:600; white-space:nowrap }
+.controls .page-number { min-width:43px }
+.zoom-number { min-width:45px }
+.zoom { justify-self:end }
+.dock { height:72px; padding:5px 6px; gap:2px; border-radius:20px; justify-content:center }
+.tool { display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:65px; height:60px; gap:3px; padding:0 7px; border-radius:13px; font-size:14px; line-height:17px; font-weight:600 }
+.tool.active { background:var(--teal)!important; color:white }
+.tool svg { width:23px; height:23px }
+.tool.geo { min-width:122px; color:var(--teal); background:#e7f3e9 }
+.tool.geo.active { color:white }
+.tool-divider { width:1px; height:34px; margin:0 5px; background:var(--line) }
+.paint { border-radius:10px; width:48px; height:52px; display:grid; place-items:center }
+.swatch { width:23px; height:23px; border:3px solid white; border-radius:50%; outline:1.5px solid #abb9af; background:var(--current,#26392e) }
+.panel { position:absolute; z-index:6; padding:20px; background:var(--chrome); border:1px solid #cbd8cb; border-radius:18px; box-shadow:0 6px 26px #3446361c }
+.resource-panel { top:12px; bottom:100px; right:14px; width:var(--drawer); display:flex; flex-direction:column; overflow:auto; scrollbar-width:thin }
+.panel-title { justify-content:space-between; gap:12px }
+.panel-title h2 { font-size:22px; margin:0 }
+.panel-title .icon-btn { margin-right:-8px }
+.filter { margin:10px 0 18px; padding:3px; gap:2px; border-radius:12px; background:#edf0e9 }
+.filter button { min-height:48px; flex:1; border-radius:9px; color:var(--muted); font-size:14px }
+.filter button[aria-pressed="true"] { background:white; color:var(--teal); box-shadow:0 1px 4px #20362c15; font-weight:650 }
+.item { padding:12px 0 13px; border-bottom:1px solid #e1e7dd }
+.item:first-child { padding-top:2px }
+.row-title { gap:10px }
+.file-icon { display:grid; place-items:center; width:42px; height:44px; flex:none; border-radius:10px; color:#24694c; background:#e5f1e6 }
+.file-icon.pdf { color:#a2543a; background:#f9e8dc }
+.file-icon.html { color:#4c6093; background:#e7ebf5 }
+.row-title strong { display:block; font-size:15px; line-height:21px; overflow-wrap:anywhere }
+.row-title small { display:block; font-size:12px; color:var(--muted); margin-top:4px }
+.item-actions { display:flex; gap:6px; justify-content:flex-end; margin-top:6px }
+.act { min-height:48px; padding:0 14px; font-size:14px; font-weight:600; border-radius:9px; color:var(--teal) }
+.act.primary { color:white; background:var(--teal) }
+.act.primary:hover { background:#104b3d }
+.mini-pop { position:absolute; z-index:9; left:50%; transform:translateX(-50%); bottom:96px; border-radius:15px; padding:12px 16px; max-width:calc(100% - 20px) }
+.pop-label { margin:0 0 5px; color:#3d5143; font-size:14px; font-weight:650 }
+.choice { gap:5px }
+.color-option { width:48px; height:48px; display:grid; place-items:center; border-radius:10px }
+.color-option i { width:27px;height:27px;border-radius:50%;border:2px solid white;outline:1px solid #c5cfc6 }
+.pop-actions { display:flex; gap:5px; flex-wrap:wrap }
+.dialog-layer { position:absolute; inset:0; z-index:14; background:#21382e32; display:grid; place-items:center; padding:16px }
+.dialog-card { width:min(425px,100%); max-height:95%; overflow:auto; background:var(--chrome); border-radius:20px; padding:18px 24px 24px; box-shadow:0 18px 72px #172c2633 }
+.dialog-card p { line-height:1.65; color:var(--muted); font-size:14px }
+.dialog-card dl { display:grid; grid-template-columns:6em 1fr; gap:15px 8px; font-size:16px; margin:18px 0 10px }
+.dialog-card dt { color:var(--muted) } .dialog-card dd { margin:0; font-weight:650; overflow-wrap:anywhere }
+.dialog-card .pair-code { letter-spacing:.15em; font-variant-numeric:tabular-nums; color:var(--teal) }
+.preview-thumb { width:100%; margin:12px 0 4px; background:#f3f4ea; border:1px solid var(--line); border-radius:10px }
+.toast { position:absolute; z-index:12; bottom:102px; left:50%; transform:translateX(-50%); padding:11px 20px; border-radius:20px; background:#263f32; color:white; font-size:14px; box-shadow:0 3px 15px #21352b22; pointer-events:none }
+@media(max-width:1180px){.foot{padding-inline:10px}.tool{min-width:51px}.tool.geo{min-width:106px}.tool-divider{margin-inline:2px}.header{padding:0 18px}.top-actions{gap:4px}}
+@media(max-width:980px){.context{display:flex;margin-left:0;padding:0 8px}.zoom{display:none}.foot{grid-template-columns:auto 1fr}.dock{justify-self:center}.resource-panel{width:min(354px,calc(100% - 22px))}#workspace.drawer-open #paper{right:0}.network span:last-child{display:none}}
+@media(max-width:690px){.header{height:58px;padding:0 8px;gap:4px}.brand{gap:5px}.brand-name{font-size:17px}.brand-mark{width:32px;height:32px}.network{display:none}.top-actions{gap:0}.text-btn{padding:0 6px}.foot{display:flex;justify-content:center;padding:0 4px 8px;height:116px}.stepper{position:absolute;left:6px;bottom:78px;height:48px}.dock{gap:0;height:64px;border-radius:14px;width:100%}.tool{min-width:44px;flex:1;padding:0 2px}.tool.geo{min-width:78px}.tool-divider,.paint{display:none}.resource-panel{z-index:10;bottom:8px;right:8px;top:8px}.mini-pop,.toast{bottom:124px}#workspace{height:calc(100% - 58px)}#paper{bottom:113px}}
+@media(max-height:680px) and (min-width:981px){.header{height:60px}#workspace{height:calc(100% - 60px)}.foot{padding-bottom:8px;height:82px}#paper{bottom:78px}.resource-panel{bottom:86px}}
+</style>
+
+</head>
+<body>
+<header class="header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"><img alt="" src="/ola.svg"></span>
+    <span class="brand-name">欧拉白板</span><button id="doc-menu" class="context" aria-label="板书文件" title="板书文件"><span class="compact-caption">八年级数学 · 随堂板书</span><i data-icon="menu"></i></button>
+  </div>
+  <nav class="top-actions" aria-label="教室与资料">
+    <button class="text-btn network" id="pair" title="课堂连接与配对"><span class="lamp"></span><span>课堂连接</span></button>
+    <button class="text-btn library-btn" id="library" aria-controls="drawer" aria-expanded="false"><i data-icon="folder"></i>资料库 <span class="pill-count">0</span></button>
+    <button class="icon-btn" id="full" aria-label="进入全屏" title="全屏"><i data-icon="fullscreen"></i></button>
+  </nav>
+</header>
+<main id="workspace">
+  <section id="paper" aria-label="教学白板画布">
+    <svg id="board" viewBox="0 0 1200 560" preserveAspectRatio="xMidYMid meet" role="application" aria-label="可书写的画布" data-tool="pen">
+      <g id="world">
+        <g id="lesson" pointer-events="none">
+          <text x="83" y="104" class="lesson-title">三角形的内角和</text>
+          <path d="M85 126 Q209 119 340 125 T490 123" fill="none" stroke="#83b29b" stroke-width="4" stroke-linecap="round"/>
+          <text x="86" y="203" class="lesson-ink">已知 ∠A = 55°，∠B = 65°，</text>
+          <text x="86" y="251" class="lesson-ink">求 ∠C 的度数。</text>
+          <text x="86" y="350" class="math-ink">∠A + ∠B + ∠C = 180°</text>
+          <text x="86" y="414" class="math-ink">∠C = 180° − 55° − 65°</text>
+          <path d="M145 465 Q207 459 263 462" stroke="#e9c97e" stroke-width="20" opacity=".65" fill="none" stroke-linecap="round"/>
+          <text x="144" y="468" class="math-ink" style="fill:#18694f">= 60°</text>
+        </g>
+        <g id="figure-notes" pointer-events="none"></g>
+        <g id="objects"></g><g id="selected"></g><g id="gesture"></g>
+      </g>
+    </svg>
+  </section>
+  <aside id="drawer" class="panel resource-panel" aria-label="收到的资料" hidden>
+    <div class="panel-title"><h2>收到的资料</h2><button class="icon-btn" id="drawer-close" aria-label="收起资料库"><i data-icon="x"></i></button></div>
+    <div class="filter" aria-label="资料类型">
+      <button data-filter="all" aria-pressed="true">全部</button><button data-filter="image" aria-pressed="false">图片</button><button data-filter="doc" aria-pressed="false">文档</button>
+    </div>
+    <div id="file-list"></div>
+  </aside>
+  <div class="foot">
+    <div class="controls stepper" aria-label="白板页面">
+      <button class="icon-btn" id="prev" title="上一页" aria-label="上一页"><i data-icon="left"></i></button>
+      <span id="pages" class="page-number">1 / 2</span>
+      <button class="icon-btn" id="next" title="下一页" aria-label="下一页"><i data-icon="right"></i></button>
+      <button class="icon-btn" id="add-page" title="添加空白页" aria-label="添加空白页"><i data-icon="plus"></i></button>
+    </div>
+    <nav class="dock" aria-label="白板工具">
+      <button class="tool" data-tool="select"><i data-icon="cursor"></i>选择</button>
+      <button class="tool active" data-tool="pen"><i data-icon="pen"></i>画笔</button>
+      <button class="paint" id="colors" aria-label="选择笔色" title="笔色"><span class="swatch"></span></button>
+      <button class="tool" data-tool="eraser"><i data-icon="eraser"></i>橡皮</button>
+      <span class="tool-divider"></span>
+      <button class="tool geo" data-tool="geo"><i data-icon="shape"></i>框选转几何图</button>
+      <span class="tool-divider"></span>
+      <button class="tool" id="undo" disabled><i data-icon="undo"></i>撤销</button>
+      <button class="tool" id="redo" disabled><i data-icon="redo"></i>重做</button>
+    </nav>
+    <div class="controls zoom" aria-label="画布缩放">
+      <button class="icon-btn" id="smaller" aria-label="缩小" title="缩小"><i data-icon="minus"></i></button><span id="scale" class="zoom-number">100%</span>
+      <button class="icon-btn" id="larger" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
+    </div>
+  </div>
+  <aside id="ink-palette" class="mini-pop" aria-label="笔色" hidden><p class="pop-label">笔色</p><div class="choice" id="swatches"></div></aside>
+  <aside id="candidates" class="mini-pop" aria-label="选择几何图形" hidden>
+    <p class="pop-label">选择要生成的图形</p><div class="pop-actions" id="candidate-actions"></div>
+  </aside>
+  <div id="modal" class="dialog-layer" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
+    <section class="dialog-card"><div class="panel-title"><h2 id="modal-title"></h2><button class="icon-btn" id="modal-close" aria-label="关闭"><i data-icon="x"></i></button></div><div id="modal-content"></div></section>
+  </div>
+  <output id="notice" class="toast" role="status" aria-live="polite" hidden></output>
+</main>
+<script src="/board.js"></script>
+</body>
+</html>

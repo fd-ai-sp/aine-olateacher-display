@@ -80,6 +80,13 @@
       </object>
     </child>
     <child>
+      <object class="GtkButton" id="geometry_button">
+        <property name="label">框选转几何图</property>
+        <property name="tooltip-text">框住三角形笔迹或图片中的圆</property>
+        <property name="height-request">48</property>
+      </object>
+    </child>
+    <child>
       <object class="GtkSeparator"></object>
     </child>
     <child>

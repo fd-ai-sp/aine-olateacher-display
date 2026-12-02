@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/rnote-compose",
+    "crates/classroom-link",
     "crates/rnote-engine",
     "crates/rnote-cli",
     "crates/rnote-ui",

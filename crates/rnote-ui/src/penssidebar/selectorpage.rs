@@ -89,6 +89,7 @@ impl RnSelectorPage {
     #[allow(unused)]
     pub(crate) fn set_selector_style(&self, style: SelectorStyle) {
         match style {
+            SelectorStyle::Geometry => {}
             SelectorStyle::Polygon => self.imp().selectorstyle_polygon_toggle.set_active(true),
             SelectorStyle::Rectangle => self.imp().selectorstyle_rect_toggle.set_active(true),
             SelectorStyle::Single => self.imp().selectorstyle_single_toggle.set_active(true),

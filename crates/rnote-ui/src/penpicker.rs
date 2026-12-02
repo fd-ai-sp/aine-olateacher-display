@@ -6,7 +6,7 @@ use gtk4::{
     prelude::*,
     subclass::prelude::*,
 };
-use rnote_engine::pens::{PenMode, PenStyle};
+use rnote_engine::pens::{PenMode, PenStyle, pensconfig::selectorconfig::SelectorStyle};
 
 mod imp {
     use super::*;
@@ -30,6 +30,8 @@ mod imp {
         pub(crate) tools_toggle: TemplateChild<ToggleButton>,
         #[template_child]
         pub(crate) undo_button: TemplateChild<Button>,
+        #[template_child]
+        pub(crate) geometry_button: TemplateChild<Button>,
         #[template_child]
         pub(crate) redo_button: TemplateChild<Button>,
     }
@@ -197,6 +199,46 @@ impl RnPenPicker {
             }
         ));
 
+        imp.geometry_button.connect_clicked(clone!(
+            #[weak]
+            appwindow,
+            move |button| {
+                appwindow.set_pen_style(PenStyle::Selector);
+                appwindow
+                    .engine_config()
+                    .write()
+                    .pens_config
+                    .selector_config
+                    .style = SelectorStyle::Geometry;
+                if let Some(canvas) = appwindow.active_tab_canvas() {
+                    let flags = canvas.engine_mut().deselect_all_strokes();
+                    canvas.emit_handle_widget_flags(flags);
+                }
+                button.add_css_class("suggested-action");
+            }
+        ));
+        imp.selector_toggle.connect_clicked(clone!(
+            #[weak]
+            appwindow,
+            #[weak(rename_to = geometry)]
+            imp.geometry_button,
+            move |_| {
+                let mut config = appwindow.engine_config().write();
+                if config.pens_config.selector_config.style == SelectorStyle::Geometry {
+                    config.pens_config.selector_config.style = SelectorStyle::Rectangle;
+                }
+                geometry.remove_css_class("suggested-action");
+            }
+        ));
+        imp.selector_toggle.connect_toggled(clone!(
+            #[weak(rename_to = geometry)]
+            imp.geometry_button,
+            move |toggle| {
+                if !toggle.is_active() {
+                    geometry.remove_css_class("suggested-action");
+                }
+            }
+        ));
         imp.tools_toggle.get().connect_toggled(clone!(
             #[weak]
             appwindow,

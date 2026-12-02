@@ -24,6 +24,9 @@ pub enum SelectorStyle {
     Single,
     #[serde(rename = "intersectingpath")]
     IntersectingPath,
+    /// Fit a single framed classroom figure to a native shape.
+    #[serde(rename = "geometry")]
+    Geometry,
 }
 
 impl Default for SelectorStyle {

@@ -91,7 +91,20 @@ impl Selector {
                             )
                             .pop();
 
-                        if (modifier_keys.contains(&ModifierKey::KeyboardShift))
+                        let handle = if engine_view.config.pens_config.selector_config.style
+                            == SelectorStyle::Geometry
+                        {
+                            super::classroom::handles(engine_view.store, selection)
+                                .iter()
+                                .position(|p| {
+                                    p.distance(element.pos) <= 24. / engine_view.camera.total_zoom()
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(index) = handle {
+                            *modify_state = ModifyState::GeometryHandle(index);
+                        } else if (modifier_keys.contains(&ModifierKey::KeyboardShift))
                             && key_to_add
                                 .and_then(|key| engine_view.store.selected(key).map(|s| !s))
                                 .unwrap_or(false)
@@ -203,6 +216,14 @@ impl Selector {
                             self.state = SelectorState::Idle;
 
                             progress = PenProgress::Finished;
+                        }
+                    }
+                    ModifyState::GeometryHandle(index) => {
+                        if let [key] = selection.as_slice() {
+                            super::classroom::drag_handle(engine_view, *key, *index, element.pos);
+                            if let Some(b) = engine_view.store.bounds_for_strokes(selection) {
+                                *selection_bounds = b;
+                            }
                         }
                     }
                     ModifyState::Translate {
@@ -423,6 +444,16 @@ impl Selector {
                 let mut progress = PenProgress::Finished;
 
                 let new_selection = match engine_view.config.pens_config.selector_config.style {
+                    SelectorStyle::Geometry => path
+                        .first()
+                        .map(|first| {
+                            super::classroom::convert(
+                                Aabb::new_positive(first.pos, element.pos),
+                                engine_view,
+                                &mut widget_flags,
+                            )
+                        })
+                        .unwrap_or_default(),
                     SelectorStyle::Polygon => {
                         if path.len() >= 3 {
                             engine_view
@@ -498,7 +529,8 @@ impl Selector {
                 selection_bounds,
             } => {
                 match modify_state {
-                    ModifyState::Translate { .. }
+                    ModifyState::GeometryHandle(_)
+                    | ModifyState::Translate { .. }
                     | ModifyState::Rotate { .. }
                     | ModifyState::Resize { .. } => {
                         engine_view.store.update_geometry_for_strokes(selection);
