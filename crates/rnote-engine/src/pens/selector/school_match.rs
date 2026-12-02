@@ -448,6 +448,44 @@ fn template_matches(points: &[Point], hull: &[Point], scale: f64) -> Vec<Match> 
             directions.push(angle);
         }
     }
+    // A sphere has no dominant outer edge. Its equator, and the curved base of a
+    // cone or hemisphere, still provide a principal direction in the drawing.
+    for interior_only in [false, true] {
+        let subset: Vec<_> = points
+            .iter()
+            .copied()
+            .filter(|&p| {
+                !interior_only
+                    || hull.iter().enumerate().all(|(i, &a)| {
+                        let b = hull[(i + 1) % hull.len()];
+                        cross(a, b, p) > 0.055 * scale * distance(a, b)
+                    })
+            })
+            .collect();
+        if subset.len() < 6 {
+            continue;
+        }
+        let center = subset
+            .iter()
+            .fold([0., 0.], |a, &p| offset(a, p, 1. / subset.len() as f64));
+        let (mut xx, mut xy, mut yy) = (0., 0., 0.);
+        for p in subset {
+            let [x, y] = difference(p, center);
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
+        }
+        if (xx - yy).hypot(2. * xy) < 0.1 * (xx + yy) {
+            continue;
+        }
+        let angle = (0.5 * (2. * xy).atan2(xx - yy)).rem_euclid(FRAC_PI_2);
+        if directions.iter().all(|a| {
+            let d = (angle - *a).abs();
+            d.min(FRAC_PI_2 - d) > 0.043
+        }) {
+            directions.push(angle);
+        }
+    }
     let mut hits: Vec<Match> = Vec::new();
     for base in directions {
         for turn in 0..4 {
@@ -791,10 +829,10 @@ pub(super) fn classify(
                 return Fit::Certain(f);
             }
         }
-        if matches!(
-            simple,
-            Fit::Certain(Figure::Oval { .. } | Figure::Rectangle(_))
-        ) {
+        if matches!(simple, Fit::Certain(Figure::Rectangle(_))) {
+            return simple;
+        }
+        if matches!(&simple, Fit::Certain(Figure::Oval { radii, .. }) if radii[0] == radii[1]) {
             return simple;
         }
     }
@@ -804,6 +842,18 @@ pub(super) fn classify(
     }
     let mut hits = template_matches(points, h, scale);
     hits.retain(|m| m.key != "sphere" || m.score <= 0.031);
+    if let Fit::Certain(oval @ Figure::Oval { .. }) = simple {
+        if let Some(m) = hits
+            .first()
+            .filter(|m| m.key == "hemisphere" && m.score < 0.023)
+        {
+            return Fit::Candidates(vec![
+                school_figure(m.key, m.frame.to_vec(), m.variant),
+                oval,
+            ]);
+        }
+        return Fit::Certain(oval);
+    }
     if let Some(angle) = two_leg_angle(points, h, scale) {
         return Fit::Candidates(vec![angle]);
     }
@@ -825,7 +875,12 @@ pub(super) fn classify(
         _ => false,
     };
     if supports_triangle && super::school::get(best.key).is_some_and(|t| t.solid) {
-        if best.score > 0.023 {
+        let limit = if matches!(&simple, Fit::Candidates(_)) {
+            0.040
+        } else {
+            0.023
+        };
+        if best.score > limit {
             return simple;
         }
         let mut choices = match simple {

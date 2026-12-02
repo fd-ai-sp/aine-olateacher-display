@@ -286,6 +286,95 @@ fn a_scalene_teaching_triangle_keeps_the_three_labeled_vertices() {
     );
 }
 
+#[test]
+fn a_spheres_equator_determines_its_orientation_when_the_silhouette_is_round() {
+    let t = school::get("sphere").unwrap();
+    let (s, c) = (-0.25_f64).sin_cos();
+    let strokes: Vec<Vec<_>> = t.variants[2]
+        .iter()
+        .map(|path| {
+            path.iter()
+                .map(|[u, v]| {
+                    let (x, y) = ((u - 0.5) * 160., (v - 0.5) * 160.);
+                    [
+                        320. + x * c - y * s + (0.08 * y).sin() * 1.1,
+                        215. + x * s + y * c + (0.10 * x).cos() * 0.9,
+                    ]
+                })
+                .collect()
+        })
+        .collect();
+    let fit = recognize_ink(&strokes);
+    let sphere = |f: &Figure| matches!(f, Figure::School { kind: "sphere", .. });
+    assert!(
+        match &fit {
+            Fit::Certain(f) => sphere(f),
+            Fit::Candidates(v) => v.iter().any(sphere),
+            _ => false,
+        },
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn mirrored_solids_with_an_omitted_back_edge_keep_their_interpretations() {
+    let (s, c) = 0.20_f64.sin_cos();
+    for t in school::CATALOG.iter().filter(|t| t.solid) {
+        let variant = 1;
+        let project = |[u, v]: Point| {
+            let (x, y) = ((0.5 - u) * 160. * t.ratios[variant], (v - 0.5) * 160.);
+            [
+                320. + x * c - y * s + (0.08 * y).sin() * 1.1,
+                215. + x * s + y * c + (0.10 * x).cos() * 0.9,
+            ]
+        };
+        let paths: Vec<Vec<_>> = t.variants[variant]
+            .iter()
+            .map(|line| {
+                let mut p: Vec<_> = line
+                    .windows(2)
+                    .flat_map(|pair| {
+                        let n = (distance(project(pair[0]), project(pair[1])) / 3.)
+                            .ceil()
+                            .max(1.) as usize;
+                        (0..n).map(move |i| {
+                            project(interpolate(pair[0], pair[1], i as f64 / n as f64))
+                        })
+                    })
+                    .collect();
+                p.push(project(*line.last().unwrap()));
+                p
+            })
+            .collect();
+        let mut pixels: Vec<_> = paths
+            .iter()
+            .flatten()
+            .map(|p| [p[0].round(), p[1].round()])
+            .collect();
+        pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for fit in [recognize_ink(&paths), fit_outline(&pixels)] {
+            let correct = |f: &Figure| match f {
+                // With all back edges omitted in this view the tetrahedron consists
+                // of exactly three perimeter segments; only a triangle is observable.
+                Figure::School { kind, .. } => {
+                    *kind == t.key || (t.key == "triangular_pyramid" && kind.ends_with("triangle"))
+                }
+                Figure::Triangle(_) => t.key == "triangular_pyramid",
+                _ => false,
+            };
+            assert!(
+                match &fit {
+                    Fit::Certain(f) => correct(f),
+                    Fit::Candidates(v) => v.iter().any(correct),
+                    _ => false,
+                },
+                "{}: {fit:?}",
+                t.key
+            );
+        }
+    }
+}
+
 fn oval_samples(center: Point, radii: Point, angle: f64) -> Vec<Point> {
     let (sn, cs) = angle.sin_cos();
     (0..=120)
