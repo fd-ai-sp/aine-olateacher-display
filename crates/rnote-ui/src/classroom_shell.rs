@@ -88,8 +88,9 @@ impl Host {
                 "text/javascript; charset=utf-8".into(),
                 Cow::Owned(
                     format!(
-                        "const frameTemplates = {};\n{BOARD_JS}",
-                        classroom_document::FRAME_TEMPLATES
+                        "const frameTemplates = {};\nconst schoolFigures = {};\n{BOARD_JS}",
+                        classroom_document::FRAME_TEMPLATES,
+                        school_catalog()
                     )
                     .into_bytes(),
                 ),
@@ -167,9 +168,43 @@ impl Host {
     }
 }
 
+fn school_catalog() -> &'static str {
+    static JSON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let entries:Vec<_>=geometry_fit::school::CATALOG.iter().map(|t|json!({
+            "key":t.key,"name":t.name,"terms":t.terms,"group":if t.solid {"solid"}else{"plane"},
+            "polygon":t.form==geometry_fit::school::Form::Polygon,"aspect":t.aspect,"variants":t.variants
+        })).collect();
+        serde_json::to_string(&entries).expect("classroom geometry catalog")
+    });
+    &JSON
+}
+
 fn fit_result(fit: Fit, start: Option<[f64; 2]>) -> Value {
     let pt = |p: [f64; 2]| json!({"x":p[0],"y":p[1]});
+    // Consistent vertex order keeps the first pen corner and the lesson's annotation handles.
+    let order_triangle = |v: &mut [[f64; 2]]| {
+        if let Some(start) = start {
+            let dist = |p: [f64; 2]| (p[0] - start[0]).hypot(p[1] - start[1]);
+            let first = (0..3)
+                .min_by(|&a, &b| dist(v[a]).total_cmp(&dist(v[b])))
+                .unwrap();
+            v.rotate_left(first);
+            if v[1][0] > v[2][0] {
+                v.swap(1, 2);
+            }
+        }
+    };
     let encode = |figure: Figure| match figure {
+        Figure::School {
+            kind,
+            mut pts,
+            variant,
+        } => {
+            if kind.ends_with("triangle") {
+                order_triangle(&mut pts);
+            }
+            json!({"kind":kind,"pts":pts.into_iter().map(pt).collect::<Vec<_>>(),"variant":variant})
+        }
         Figure::Line(mut ends) => {
             if let Some(p) = start {
                 let dist = |q: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
@@ -181,16 +216,7 @@ fn fit_result(fit: Fit, start: Option<[f64; 2]>) -> Value {
         }
         Figure::Rectangle(v) => json!({"kind":"rect","pts":v.map(pt)}),
         Figure::Triangle(mut v) => {
-            if let Some(start) = start {
-                let dist = |p: [f64; 2]| (p[0] - start[0]).hypot(p[1] - start[1]);
-                let first = (0..3)
-                    .min_by(|&a, &b| dist(v[a]).total_cmp(&dist(v[b])))
-                    .unwrap();
-                v.rotate_left(first);
-                if v[1][0] > v[2][0] {
-                    v.swap(1, 2);
-                }
-            }
+            order_triangle(&mut v);
             json!({"kind":"triangle","pts":v.map(pt)})
         }
         Figure::Oval {

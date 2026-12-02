@@ -1,9 +1,18 @@
 //! Fit a single framed outline in document coordinates, independent of pen sample rate.
 pub type Point = [f64; 2];
+#[path = "school_figures.rs"]
+pub mod school;
+#[path = "school_match.rs"]
+mod school_match;
 
 #[derive(Clone, Debug)]
 pub enum Figure {
     Line([Point; 2]),
+    School {
+        kind: &'static str,
+        pts: Vec<Point>,
+        variant: usize,
+    },
     Rectangle([Point; 4]),
     Triangle([Point; 3]),
     Oval {
@@ -154,7 +163,16 @@ fn loop_connected(ends: &[(Point, Point)], gap: f64) -> bool {
 }
 
 pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
-    if strokes.is_empty() || strokes.len() > 6 {
+    if let [stroke] = strokes
+        && !stroke.is_empty()
+        && stroke.iter().flatten().all(|v| v.is_finite())
+    {
+        let (lo, hi) = limits(stroke);
+        if distance(lo, hi) < 1.5 {
+            return framed_dot(lo, hi);
+        }
+    }
+    if strokes.is_empty() || strokes.len() > 96 {
         return Fit::None;
     }
     let mut ends = Vec::new();
@@ -168,8 +186,9 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
         ends.push((stroke[0], stroke[stroke.len() - 1]));
     }
     // Allocate samples by distance across all sides, not by pointer event count.
-    let mut samples = Vec::with_capacity(160 + strokes.len() * 2);
-    let step = length / 160.;
+    let count = if strokes.len() > 4 { 384 } else { 224 };
+    let mut samples = Vec::with_capacity(count + strokes.len() * 2);
+    let step = length / count as f64;
     for stroke in strokes {
         let mut offset = 0.;
         let mut next = 0.;
@@ -186,7 +205,17 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
     fit(&samples, Some((length, &ends)))
 }
 
+pub(crate) fn framed_dot(lo: Point, hi: Point) -> Fit {
+    school_match::dot(lo, hi)
+}
+
 pub fn fit_outline(points: &[Point]) -> Fit {
+    if points.len() >= 2 && points.iter().flatten().all(|v| v.is_finite()) {
+        let (lo, hi) = limits(points);
+        if (hi[0] - lo[0]).max(hi[1] - lo[1]) <= 5.0 && (hi[0] - lo[0]).min(hi[1] - lo[1]) >= 1. {
+            return framed_dot(lo, hi);
+        }
+    }
     fit(points, None)
 }
 
@@ -422,6 +451,16 @@ fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
     if hull.len() < 3 {
         return Fit::None;
     }
+    let simple = simple_outline(points, &hull, scale, ink);
+    school_match::classify(points, &hull, scale, ink, simple)
+}
+
+fn simple_outline(
+    points: &[Point],
+    hull: &[Point],
+    scale: f64,
+    ink: Option<(f64, &[(Point, Point)])>,
+) -> Fit {
     if let Some((length, ends)) = ink {
         let perimeter: f64 = hull
             .iter()
@@ -432,7 +471,7 @@ fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
             return Fit::None;
         }
     }
-    let Some(frame) = oval_frame(&hull) else {
+    let Some(frame) = oval_frame(hull) else {
         return Fit::None;
     };
     // A convex outline can enclose two neighboring figures or a letter. Interior

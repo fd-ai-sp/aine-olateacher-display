@@ -6,11 +6,8 @@ use crate::{
     store::StrokeKey,
     strokes::{BitmapImage, ShapeStroke, Stroke},
 };
-use p2d::{bounding_volume::Aabb, glamx::DAffine2, math::Vector2};
-use rnote_compose::{
-    Style,
-    shapes::{Ellipse, Line, Polygon, Rectangle, Shape},
-};
+use p2d::{bounding_volume::Aabb, math::Vector2};
+use rnote_compose::{Style, shapes::Shape};
 use std::time::Instant;
 
 /// Sample only the framed part of the original bitmap. The affine is also used when
@@ -54,6 +51,9 @@ pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Fit {
     }
     let stride = ((hi - lo).max_element() / 1200.).ceil().max(1.) as usize;
     let mut cells = vec![None; 64 * 64];
+    let mut dot_lo = Vector2::splat(f64::INFINITY);
+    let mut dot_hi = Vector2::splat(f64::NEG_INFINITY);
+    let mut dark = 0usize;
     for y in (lo.y as usize..hi.y.ceil() as usize).step_by(stride) {
         for x in (lo.x as usize..hi.x.ceil() as usize).step_by(stride) {
             let i = (y * w + x) * 4;
@@ -74,8 +74,17 @@ pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Fit {
             let unit = (p - area.mins) / size;
             if (0.0..1.0).contains(&unit.x) && (0.0..1.0).contains(&unit.y) {
                 cells[(unit.y * 64.) as usize * 64 + (unit.x * 64.) as usize] = Some(p.to_array());
+                dot_lo = dot_lo.min(p);
+                dot_hi = dot_hi.max(p);
+                dark += 1;
             }
         }
+    }
+    // A dot can occupy one sampling cell inside a generous selection. Keep its actual
+    // extent before binning, and require several source pixels in both dimensions.
+    let span = dot_hi - dot_lo;
+    if dark >= 3 && span.max_element() <= 6. && span.min_element() >= 0.6 * span.max_element() {
+        return geometry_fit::framed_dot(dot_lo.to_array(), dot_hi.to_array());
     }
     geometry_fit::fit_outline(&cells.into_iter().flatten().collect::<Vec<_>>())
 }
@@ -133,48 +142,46 @@ pub(super) fn convert(
     let Fit::Certain(figure) = shapes else {
         return vec![];
     };
-    let shape = match &figure {
-        Figure::Line([a, b]) => Shape::Line(Line {
-            start: Vector2::from_array(*a),
-            end: Vector2::from_array(*b),
-        }),
-        Figure::Rectangle(v) => {
-            let [a, b, c, d] = v.map(Vector2::from_array);
-            let edge = b - a;
-            let center = (a + c) * 0.5;
-            let mut rect = Rectangle::from_half_extents(
-                center,
-                Vector2::new(edge.length(), (d - a).length()) * 0.5,
-            );
-            rect.affine = DAffine2::from_angle_translation(edge.y.atan2(edge.x), center);
-            Shape::Rectangle(rect)
-        }
-        Figure::Triangle([a, b, c]) => Shape::Polygon(Polygon {
-            start: Vector2::from_array(*a),
-            path: vec![Vector2::from_array(*b), Vector2::from_array(*c)],
-        }),
+    let (kind, pts, angle, variant) = match figure {
+        Figure::School { kind, pts, variant } => (kind, pts, 0., variant),
+        Figure::Line(v) => ("line", v.to_vec(), 0., 0),
+        Figure::Rectangle(v) => ("rect", v.to_vec(), 0., 0),
+        Figure::Triangle(v) => ("triangle", v.to_vec(), 0., 0),
         Figure::Oval {
             center,
             radii,
             angle,
-        } => Shape::Ellipse(Ellipse {
-            radii: Vector2::from_array(*radii),
-            affine: DAffine2::from_angle_translation(*angle, Vector2::from_array(*center)),
-        }),
+        } => (
+            "ellipse",
+            vec![center, [center[0] + radii[0], center[1] + radii[1]]],
+            angle,
+            0,
+        ),
+    };
+    let pts: Vec<_> = pts.into_iter().map(Vector2::from_array).collect();
+    let Ok(shapes) = crate::classroom_document::component_shapes(kind, &pts, angle, variant) else {
+        return vec![];
     };
     view.store.set_trashed_keys(&originals, true);
-    let key = view
-        .store
-        .insert_stroke(Stroke::ShapeStroke(ShapeStroke::new(shape, style)), None);
-    view.store.set_selected(key, true);
-    view.store.regenerate_rendering_for_stroke(
-        key,
-        view.camera.viewport(),
-        view.camera.image_scale(),
-    );
+    let keys = shapes
+        .into_iter()
+        .map(|shape| {
+            let key = view.store.insert_stroke(
+                Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())),
+                None,
+            );
+            view.store.set_selected(key, true);
+            view.store.regenerate_rendering_for_stroke(
+                key,
+                view.camera.viewport(),
+                view.camera.image_scale(),
+            );
+            key
+        })
+        .collect();
     *flags |= view.store.record(Instant::now());
     flags.store_modified = true;
-    vec![key]
+    keys
 }
 
 /// Existing native shapes use the same handles after a save and reopen.
@@ -329,6 +336,60 @@ mod tests {
             handles(&reopened.store, &keys),
             vec![new_pos, old[1], old[2]]
         );
+    }
+
+    #[test]
+    fn school_catalog_diagrams_are_recognized_from_cropped_png_pixels() {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        let mut misses = Vec::new();
+        for t in geometry_fit::school::CATALOG.iter() {
+            let w = if t.key == "point" {
+                3.
+            } else {
+                184. * t.aspect.min(1.)
+            };
+            let h = w / t.aspect;
+            let mut raster = ImageBuffer::from_pixel(240, 240, Rgba::<u8>([255, 255, 255, 255]));
+            for line in &t.variants[0] {
+                for edge in line.windows(2) {
+                    let a = [22. + edge[0][0] * w, 25. + edge[0][1] * h];
+                    let b = [22. + edge[1][0] * w, 25. + edge[1][1] * h];
+                    let n = ((b[0] - a[0]).hypot(b[1] - a[1]) * 2.).ceil().max(1.) as usize;
+                    for i in 0..=n {
+                        let k = i as f64 / n as f64;
+                        let x = (a[0] + (b[0] - a[0]) * k).round() as u32;
+                        let y = (a[1] + (b[1] - a[1]) * k).round() as u32;
+                        for dx in 0..2 {
+                            for dy in 0..2 {
+                                raster.put_pixel(x + dx, y + dy, Rgba([22, 44, 34, 255]));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            raster.write_to(&mut bytes, ImageFormat::Png).unwrap();
+            let bmp = BitmapImage::from_image_bytes(
+                bytes.get_ref(),
+                Vector2::ZERO,
+                ImageSizeOption::ImposeSize(Vector2::splat(240.)),
+            )
+            .unwrap();
+            let fit = bitmap_outline(
+                &bmp,
+                Aabb::new_positive(Vector2::new(15., 18.), Vector2::new(31. + w, 34. + h)),
+            );
+            let found = |f: &Figure| matches!(f,Figure::School{kind,..} if *kind==t.key);
+            let ok = match &fit {
+                Fit::Certain(f) => found(f),
+                Fit::Candidates(v) => v.iter().any(found),
+                Fit::None => false,
+            };
+            if !ok {
+                misses.push(format!("{}: {fit:?}", t.key))
+            }
+        }
+        assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
 
     #[test]

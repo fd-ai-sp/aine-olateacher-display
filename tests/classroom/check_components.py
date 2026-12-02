@@ -97,27 +97,29 @@ def exercise(page):
     search.fill("无匹配")
     assert page.locator(".component-empty").is_visible()
     search.fill("")
-    for group, count in [("basic", 6), ("curves", 3), ("axes", 4), ("all", 13)]:
+    for group, count in [("basic", 6), ("curves", 3), ("axes", 4), ("plane", 49), ("solid", 21), ("all", 78)]:
         page.locator(f'[data-group="{group}"]').click()
-        assert page.locator("[data-component]").count() == count
-    cards = page.locator("[data-component], [data-preset]").evaluate_all(
-        "buttons => buttons.map(b => b.dataset.component || b.dataset.preset)"
-    )
-    assert len(set(cards)) == 16
+        expect(page.locator("[data-component]")).to_have_count(count)
+    cards = page.locator("[data-component]").evaluate_all("buttons => buttons.map(b => b.dataset.component)")
+    assert len(cards) == len(set(cards)) == 78
+    assert {"cube", "sphere", "hexagonal_frustum", "sector", "hyperbola", "isosceles_right_triangle"} <= set(cards)
     page.locator("#library").click()
     assert page.locator("#catalog").is_hidden() and page.locator("#drawer").is_visible()
     page.locator("#drawer-close").click()
 
     for i, key in enumerate(cards):
         catalog.click()
-        page.locator(f'[data-component="{key}"], [data-preset="{key}"]').click()
-        assert page.locator("#catalog").is_hidden() and page.locator("#placement").is_visible()
-        x, y = 240 + (i % 4) * 195, 70 + (i // 4) * 115
-        start = screen(page, [x, y])
-        if i % 2:
-            drag(page, start, screen(page, [x + 78, y + 64]))
-        else:
-            page.mouse.click(*start)
+        card = page.locator(f'[data-component="{key}"]')
+        card.scroll_into_view_if_needed()
+        rect = card.bounding_box()
+        x, y = rect["x"] + rect["width"]/2, rect["y"] + rect["height"]/2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x - 35, y, steps=3)
+        page.mouse.move(460 + (i % 3) * 65, 330 + (i % 4) * 35, steps=4)
+        expect(page.locator("#gesture > *")).to_have_count(1)
+        page.mouse.up()
+        assert page.locator("#catalog").is_hidden()
         assert page.locator("#placement").is_hidden()
         placed = items(page)
         assert len(placed) == i + 1, key
@@ -148,21 +150,21 @@ def exercise(page):
             page.locator("#prev").click()
             page.locator("#next").click()
         assert page.locator("#placement").is_hidden()
-        assert len(items(page)) == 16
+        assert len(items(page)) == len(cards)
 
     before = items(page)
     page.locator("#doc-menu").click()
     page.get_by_role("button", name="保存板书", exact=True).click()
     expect(page.locator("#notice")).to_have_text("已保存随堂板书.rnote", timeout=12000)
     page.reload()
-    expect(page.locator("#objects > *")).to_have_count(16)
+    expect(page.locator("#objects > *")).to_have_count(len(cards))
     # Native serialization can round floating-point coordinates below display precision.
     def normalized(points):
         return [[round(p["x"], 8), round(p["y"], 8)] for p in points]
     after = items(page)
     for a, b in zip(after, before, strict=True):
         assert a["id"] == b["id"] and a["kind"] == b["kind"] and normalized(a["pts"]) == normalized(b["pts"])
-    print(f"{len(cards)} placements, handle edits, undo/redo, four cancel paths and native reopen passed")
+    print(f"{len(cards)} direct card drags, handle edits, undo/redo, four cancel paths and native reopen passed")
 
 
 if __name__ == "__main__":

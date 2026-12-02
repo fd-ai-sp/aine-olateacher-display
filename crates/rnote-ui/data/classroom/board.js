@@ -154,7 +154,15 @@ function restore(from, to) {
   cancelCandidate();
   render();
 }
-const shapeNames = { line: '直线段', triangle: '三角形', rect: '矩形', circle: '圆', ellipse: '椭圆' };
+const schoolByKey = new Map(schoolFigures.map((item) => [item.key, item]));
+const shapeNames = {
+  line: '线段', triangle: '三角形', rect: '矩形', polygon: '多边形', circle: '圆', ellipse: '椭圆',
+  ...Object.fromEntries(schoolFigures.map((item) => [item.key, item.name])),
+};
+function framedSchool(kind) {
+  const item = schoolByKey.get(kind);
+  return item && !item.polygon && kind !== 'polyline';
+}
 
 const requests = new Map();
 let sequence = 0;
@@ -213,11 +221,11 @@ async function refreshClassroom() {
 }
 
 // Keys mirror ShapeBuilderType in rnote-compose. Classroom shortcuts reuse those primitive shapes.
-const families = { basic: '基础图形', curves: '曲线构造', axes: '坐标网格' };
+const families = { basic: '基础图形', curves: '曲线构造', axes: '坐标网格', plane: '平面几何', solid: '立体几何' };
 const catalogItems = [
   {
     key: 'line',
-    name: '直线',
+    name: '线段',
     group: 'basic',
     terms: '线段 line',
     pts: [
@@ -358,7 +366,12 @@ const classroomPresets = [
     ],
   },
 ];
-const catalogByKey = new Map([...catalogItems, ...classroomPresets].map((c) => [c.key, c]));
+// Keep the original construction tools and pinned shortcuts at their established locations.
+catalogItems.push(...classroomPresets.filter((p) => p.key !== 'square').map((p) => ({ ...p, group: 'plane' })));
+const firstSolids = ['cube', 'cuboid', 'cylinder', 'cone', 'sphere', 'hemisphere', 'conical_frustum'];
+for (const key of firstSolids) catalogItems.push(schoolByKey.get(key));
+catalogItems.push(...schoolFigures.filter((item) => item.key !== 'polyline' && !firstSolids.includes(item.key)));
+const catalogByKey = new Map([...classroomPresets, ...catalogItems].map((c) => [c.key, c]));
 
 function ellipseFromFoci(pts) {
   const [a, b, p] = pts,
@@ -402,6 +415,19 @@ function figureGlyph(item, compact = false) {
       svg('circle', { cx: p.x, cy: p.y, r: 3, fill: '#fffef8', stroke: 'currentColor', 'stroke-width': 1.9 })
     );
   const guide = (d) => addPath(d, { 'stroke-width': 1.7, 'stroke-dasharray': '3 4', opacity: 0.56 });
+  const template = schoolByKey.get(item.key);
+  if (template && item.key !== 'polyline' && !(item.key === 'square' && compact)) {
+    const w = Math.min(79, 47 * template.aspect);
+    const h = w / template.aspect;
+    const project = ([x, y]) => point((100 - w) / 2 + w * x, (64 - h) / 2 + h * y);
+    if (item.key === 'point') {
+      pic.append(svg('circle', { cx: 50, cy: 32, r: 4, fill: 'currentColor' }));
+    } else {
+      const fill = template.polygon ? { fill: 'currentColor', 'fill-opacity': 0.055 } : {};
+      template.variants[0].forEach((line) => addPath(pathData(line.map(project)), fill));
+    }
+    return pic;
+  }
   switch (item.key) {
     case 'ellipse':
     case 'circle': {
@@ -474,10 +500,10 @@ function renderCatalog() {
   list.replaceChildren();
   for (const [key, title] of Object.entries(families)) {
     if (catalogGroup !== 'all' && key !== catalogGroup) continue;
-    const items = catalogItems.filter(
-      (item) =>
-        item.group === key && [item.name, item.key, item.terms].join(' ').toLocaleLowerCase().includes(query)
-    );
+    const items = catalogItems.filter((item) => {
+      const basicPlane = catalogGroup === 'plane' && item.group === 'basic' && item.key !== 'arrow';
+      return (item.group === key || basicPlane) && [item.name,item.key,item.terms].join(' ').toLocaleLowerCase().includes(query);
+    });
     if (!items.length) continue;
     const section = document.createElement('section');
     section.className = 'catalog-section ' + key;
@@ -551,8 +577,25 @@ function rectanglePoints(v) {
   return [point(v.x, v.y), point(v.x + v.w, v.y), point(v.x + v.w, v.y + v.h), point(v.x, v.y + v.h)];
 }
 function placedGeometry(item, start, end, zoom) {
+  const template = schoolByKey.get(item.key);
+  if (template && item.key !== 'polyline') {
+    const dragged = distance(start, end) * zoom > 8;
+    let w = Math.min(155, 115 * template.aspect);
+    if (dragged) {
+      const dx = Math.abs(end.x - start.x), dy = Math.abs(end.y - start.y);
+      w = Math.max(10, dx < 4 || dy < 4 ? Math.max(dx, dy * template.aspect) : Math.min(dx, dy * template.aspect));
+    }
+    if (item.key === 'point') w = 4.5;
+    const h = w / template.aspect;
+    const x = dragged ? start.x - (end.x < start.x ? w : 0) : start.x - w / 2;
+    const y = dragged ? start.y - (end.y < start.y ? h : 0) : start.y - h / 2;
+    const pts = template.polygon
+      ? template.variants[0][0].slice(0, -1).map(([u, v]) => point(x + w * u, y + h * v))
+      : rectanglePoints({ x, y, w, h });
+    return { kind: item.key, pts };
+  }
   const dragged = distance(start, end) * zoom > 8,
-    square = ['circle', 'square'].includes(item.key);
+    square = item.key === 'circle';
   const width = square ? 112 : 155,
     height = square ? 112 : 100;
   let v = dragged
@@ -567,7 +610,7 @@ function placedGeometry(item, start, end, zoom) {
       h: side,
     };
   }
-  const kind = item.key === 'rectangle' || item.key === 'square' ? 'rect' : item.key;
+  const kind = item.key === 'rectangle' ? 'rect' : item.key;
   if (dragged && ['line', 'arrow'].includes(kind)) return { kind, pts: [start, end] };
   v = { ...v, w: Math.max(10, v.w), h: Math.max(10, v.h) };
   if (kind === 'ellipse' || kind === 'circle')
@@ -695,12 +738,13 @@ window.addEventListener('blur', () => {
 
 function framePath(item) {
   const [a, b, , d] = item.pts;
-  const project = ([x, y]) =>
-    point(
-      a.x + ((b.x - a.x) * x) / 100 + ((d.x - a.x) * y) / 64,
-      a.y + ((b.y - a.y) * x) / 100 + ((d.y - a.y) * y) / 64
-    );
-  return frameTemplates[item.kind].map((segment) => pathData(segment.map(project))).join(' ');
+  const template = schoolByKey.get(item.kind);
+  const paths = template ? template.variants[item.variant || 0] : frameTemplates[item.kind];
+  const project = ([x, y]) => {
+    if (!template) { x /= 100; y /= 64; }
+    return point(a.x + (b.x-a.x)*x + (d.x-a.x)*y, a.y + (b.y-a.y)*x + (d.y-a.y)*y);
+  };
+  return paths.map((line) => pathData(line.map(project))).join(' ');
 }
 document.querySelectorAll('[data-group]').forEach(
   (b) =>
@@ -1027,8 +1071,8 @@ function objNode(item) {
     el = svg('path', { d: arrowPath(a, b), fill: 'none' });
   } else if (item.kind === 'quadbez' || item.kind === 'cubbez') {
     el = svg('path', { d: curvePath(item.kind, p), fill: 'none' });
-  } else if (catalogByKey.get(item.kind)?.group === 'axes') {
-    el = svg('path', { d: framePath(item), fill: 'none' });
+  } else if (framedSchool(item.kind) || catalogByKey.get(item.kind)?.group === 'axes') {
+    el = svg('path', { d: framePath(item), fill: item.kind === 'point' ? item.color : 'none' });
   } else if (item.kind === 'ellipse' || item.kind === 'circle') {
     const rx = Math.abs(b.x - a.x),
       ry = item.kind === 'circle' ? rx : Math.abs(b.y - a.y);
@@ -1047,7 +1091,7 @@ function objNode(item) {
     el = svg('rect', { x: v.x, y: v.y, width: v.w, height: v.h, fill: 'none' });
   } else {
     el = svg('path', {
-      d: pathData(p) + (['triangle', 'polygon'].includes(item.kind) ? 'Z' : ''),
+      d: pathData(p) + (schoolByKey.get(item.kind)?.polygon || ['triangle', 'polygon'].includes(item.kind) ? 'Z' : ''),
       fill: 'none',
     });
   }
@@ -1155,7 +1199,7 @@ function renderSelected() {
 function hasNotes(cur) {
   return (
     cur.items.filter((o) => o.type === 'ink' && o.id <= 3).length === 3 ||
-    cur.items.some((o) => o.kind === 'triangle' && tri.every((v) => o.pts.some((p) => distance(v, p) < 9)))
+    cur.items.some((o) => o.kind?.endsWith('triangle') && tri.every((v) => o.pts.some((p) => distance(v, p) < 9)))
   );
 }
 function render() {
@@ -1195,6 +1239,7 @@ function applyFit(fit) {
   const old = snapshot();
   const obj = shape(fit.kind, fit.pts, color);
   if (fit.angle) obj.angle = fit.angle;
+  if (fit.variant) obj.variant = fit.variant;
   page().items = page().items.filter((o) => !sourceIds.includes(o.id));
   page().items.push(obj);
   model.selected = obj.id;
@@ -1332,7 +1377,12 @@ function moveSelection(p) {
     const q = spin(p, orig[0], -(o.angle || 0));
     if (i === 1) o.pts[1].x = orig[0].x + Math.max(4, Math.abs(q.x - orig[0].x));
     else o.pts[1].y = orig[0].y + Math.max(4, Math.abs(q.y - orig[0].y));
-  } else if ((o.kind === 'rect' || catalogByKey.get(o.kind)?.group === 'axes') && orig.length === 4) {
+  } else if (schoolByKey.get(o.kind)?.polygon || ['sphere','hemisphere','cube','annulus','semicircle','point'].includes(o.kind) || o.kind?.endsWith('_angle')) {
+    // Resize about the opposite vertex without changing equal sides, angles or a sphere's aspect.
+    const anchor = orig[(i + Math.floor(orig.length/2)) % orig.length];
+    const factor = Math.max(0.08, distance(anchor,p) / (distance(anchor,orig[i]) || 1));
+    o.pts = orig.map((v) => point(anchor.x+(v.x-anchor.x)*factor, anchor.y+(v.y-anchor.y)*factor));
+  } else if ((o.kind === 'rect' || framedSchool(o.kind) || catalogByKey.get(o.kind)?.group === 'axes') && orig.length === 4) {
     const anchor = orig[(i + 2) % 4],
       one = orig[(i + 1) % 4],
       two = orig[(i + 3) % 4],

@@ -1,5 +1,6 @@
 """Check real frame selection and reversible geometry choices in a disposable Windows board."""
 import argparse
+import math
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -63,6 +64,39 @@ def exercise(page):
         page.locator("#undo").click()
         expect(ink).to_have_attribute("d", original)
     print("Framed teacher outline, both distinct shapes, keeping the ink, undo and redo passed")
+
+    # Independent classroom drawings, including a cone whose base was drawn in one stroke.
+    circle = [(270 + 70 * math.cos(i*math.tau/48), 282 + 16*math.sin(i*math.tau/48)) for i in range(49)]
+    cases = [
+        ("正方体", "cube", [[(190,171),(272,170),(273,253),(189,253),(190,171)],
+                           [(190,171),(216,146),(300,145),(272,170)], [(300,145),(300,228),(273,253)]]),
+        ("圆锥", "cone", [[(201,282),(269,140),(340,282)], circle]),
+        ("直角梯形", "right_trapezoid", [[(191,261),(190,155),(274,156),(326,260),(191,261)]]),
+    ]
+    for name, kind, strokes in cases:
+        page.locator("#add-page").click()
+        page.locator(".tool[data-tool=pen]").click()
+        for line in strokes:
+            positions = [screen(page, p) for p in line]
+            page.mouse.move(*positions[0])
+            page.mouse.down()
+            for p in positions[1:]:
+                page.mouse.move(*p, steps=2)
+            page.mouse.up()
+        expect(page.locator("#objects > path")).to_have_count(len(strokes))
+        page.locator(".tool[data-tool=geo]").click()
+        drag(page, screen(page,(165,125)),screen(page,(355,310)))
+        page.locator("#candidates:not([hidden]), #selected [data-handle]").first.wait_for()
+        menu=page.locator("#candidates")
+        if menu.is_visible():
+            menu.get_by_role("button",name=name,exact=True).click()
+        assert page.evaluate("page().items.map(o=>o.kind)")==[kind],name
+        page.locator("#undo").click()
+        expect(page.locator("#objects > path")).to_have_count(len(strokes))
+        assert page.evaluate("page().items.every(o=>o.type==='ink')")
+        page.locator("#redo").click()
+        assert page.evaluate("page().items.map(o=>o.kind)")==[kind]
+    print("Real pointer selections of a cube, cone and right trapezoid, undo and redo passed")
 
 
 if __name__ == "__main__":

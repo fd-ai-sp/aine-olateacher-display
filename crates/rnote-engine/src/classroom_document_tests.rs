@@ -92,6 +92,73 @@ fn catalog_components_round_trip_as_editable_shapes_on_their_page() {
 }
 
 #[test]
+fn school_geometry_round_trip_keeps_variants_and_the_native_outline_of_every_card() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("课堂几何.rnote");
+    let mut items = Vec::new();
+    let mut count = 0;
+    for (i, t) in school::CATALOG.iter().enumerate() {
+        let variant = t.variants.len() - 1;
+        let paths = &t.variants[variant];
+        let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let vertices = if t.form == school::Form::Polygon {
+            &paths[0][..paths[0].len() - 1]
+        } else if t.key == "polyline" {
+            &paths[0]
+        } else {
+            &corners[..]
+        };
+        let pts: Vec<_> = vertices
+            .iter()
+            .map(|[x, y]| json!({"x":41.+145.*x-12.*y,"y":52.+35.*x+100.*y}))
+            .collect();
+        items.push(json!({"id":i+1,"type":"shape","kind":t.key,"variant":variant,"color":"#254130","pts":pts}));
+        count += if t.form == school::Form::Polygon || t.key == "polyline" {
+            1
+        } else {
+            paths.len()
+        };
+    }
+    let scene = json!({"page":1,"pages":[{"items":[]},{"items":items}]});
+    save(&file, &scene, &[None, None], &|_| {
+        anyhow::bail!("unexpected bitmap")
+    })
+    .unwrap();
+    let reopened = open(&file).unwrap().0;
+    for (a, b) in reopened["pages"][1]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(scene["pages"][1]["items"].as_array().unwrap())
+    {
+        assert_eq!(a["kind"], b["kind"]);
+        assert_eq!(a["variant"], b["variant"]);
+        for (p, q) in a["pts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(b["pts"].as_array().unwrap())
+        {
+            for axis in ["x", "y"] {
+                assert!((p[axis].as_f64().unwrap() - q[axis].as_f64().unwrap()).abs() < 1e-8);
+            }
+        }
+    }
+    let native = futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(
+        std::fs::read(file).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(native.stroke_components.len(), count);
+    assert!(
+        native
+            .stroke_components
+            .values()
+            .all(|s| matches!(s.as_ref(), Stroke::ShapeStroke(_)))
+    );
+}
+
+#[test]
 fn malformed_component_cannot_replace_a_saved_board() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("板书.rnote");

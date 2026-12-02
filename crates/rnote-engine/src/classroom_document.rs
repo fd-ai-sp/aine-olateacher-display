@@ -3,6 +3,7 @@ use crate::{
     Engine,
     engine::EngineSnapshot,
     fileformats::{FileFormatLoader, FileFormatSaver, rnoteformat::RnoteFile},
+    pens::selector::geometry_fit::school,
     store::StrokeKey,
     strokes::{
         BitmapImage, BrushStroke, ShapeStroke, Stroke, VectorImage, resize::ImageSizeOption,
@@ -42,6 +43,8 @@ struct Item {
     asset: String,
     #[serde(default)]
     angle: f64,
+    #[serde(default)]
+    variant: usize,
     pts: Vec<Point>,
 }
 #[derive(Deserialize)]
@@ -63,7 +66,43 @@ static FRAMES: LazyLock<FrameTemplates> = LazyLock::new(|| {
 
 /// Translate the placement frame, including its rotation, into editable Rnote lines.
 /// The scene keeps the frame as a single classroom selection and undo operation.
-fn component_shapes(kind: &str, pts: &[Vector2], angle: f64) -> Result<Vec<Shape>> {
+pub(crate) fn component_shapes(
+    kind: &str,
+    pts: &[Vector2],
+    angle: f64,
+    variant: usize,
+) -> Result<Vec<Shape>> {
+    if let Some(t) = school::get(kind).filter(|t| t.key != "polyline") {
+        if t.form == school::Form::Polygon {
+            let [start, tail @ ..] = pts else {
+                bail!("多边形缺少顶点")
+            };
+            ensure!(tail.len() >= 2, "多边形缺少顶点");
+            return Ok(vec![Shape::Polygon(Polygon {
+                start: *start,
+                path: tail.to_vec(),
+            })]);
+        }
+        let [a, b, _, d] = pts else {
+            bail!("课堂图形缺少边框点")
+        };
+        let paths = t.variants.get(variant).context("课堂图形视图不存在")?;
+        let project = |p: &[f64; 2]| *a + (*b - *a) * p[0] + (*d - *a) * p[1];
+        return Ok(paths
+            .iter()
+            .map(|path| match path.as_slice() {
+                [u, v] => Shape::Line(Line {
+                    start: project(u),
+                    end: project(v),
+                }),
+                [u, tail @ ..] => Shape::Polyline(Polyline {
+                    start: project(u),
+                    path: tail.iter().map(project).collect(),
+                }),
+                [] => unreachable!("empty school construction"),
+            })
+            .collect());
+    }
     if let Some(segments) = FRAMES.get(kind) {
         let [origin, right, _, bottom] = pts else {
             bail!("坐标网格缺少边框点")
@@ -174,10 +213,12 @@ fn strokes(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> R
         ))]);
     }
     ensure!(item.ty == "shape", "未知板书对象");
-    Ok(component_shapes(&item.kind, &pts, item.angle)?
-        .into_iter()
-        .map(|shape| Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())))
-        .collect())
+    Ok(
+        component_shapes(&item.kind, &pts, item.angle, item.variant)?
+            .into_iter()
+            .map(|shape| Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())))
+            .collect(),
+    )
 }
 
 pub fn save(

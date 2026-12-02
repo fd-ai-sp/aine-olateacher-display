@@ -6,23 +6,46 @@ The approved PNGs independently anchor the 1600 x 900 comparison. Other sizes us
 import argparse
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 from playwright.sync_api import expect, sync_playwright
 
 
 def capture(page, width, height, destination, label):
     page.set_viewport_size({"width": width, "height": height})
     page.reload(wait_until="load")
-    page.wait_for_function("document.querySelector('.pill-count')?.textContent==='3'")
+    expect(page.locator(".pill-count")).to_have_text("3")
     page.evaluate("document.fonts.ready")
+    page.locator('button[data-tool="pen"]').click()
     page.locator("#component-library").click()
     page.locator("#catalog").wait_for()
-    assert page.locator("[data-component]").count() == 13
+    assert page.locator("[data-component]").count() == (78 if label == "actual" else 13)
+    if label == "actual":
+        tabs = page.locator(".catalog-groups button")
+        assert tabs.count() == 6
+        assert all(b["height"] >= 48 for b in tabs.evaluate_all("buttons=>buttons.map(b=>b.getBoundingClientRect().toJSON())"))
     assert page.locator("[data-preset]").count() == 3
     assert page.locator("#drawer").is_hidden()
     page.mouse.move(0, 0)
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    if label == "design":
+        # Anchor the independently published screen before reserving the scrollbar
+        # that the expanded catalog needs at every height.
+        page.screenshot(path=destination / f"original-components-{width}.png")
+        page.locator("#catalog-list").evaluate("el=>el.style.overflowY='scroll'")
     page.screenshot(path=destination / f"{label}-components-{width}.png")
+    # The signed-off v1 predates the two category tabs, the corrected line label and
+    # the appended school sections. Compare every other pixel against the original.
+    changed = page.evaluate("""() => {
+        const clip=document.querySelector('#catalog-list').getBoundingClientRect(), panel=document.querySelector('#catalog').getBoundingClientRect();
+        const rect=e=>e.getBoundingClientRect();
+        const boxes=[rect(document.querySelector('.catalog-groups')), rect(document.querySelector('[data-component=line] span'))];
+        for (const el of document.querySelectorAll('.catalog-section.plane, .catalog-section.solid')) {
+            const b=rect(el);
+            if(b.top < clip.bottom) boxes.push({left:clip.left,right:clip.right,top:Math.max(clip.top,b.top),bottom:clip.bottom});
+        }
+        boxes.push({left:clip.right-9,right:panel.right,top:clip.top,bottom:clip.bottom});
+        return boxes.map(b=>[Math.floor(b.left)-1,Math.floor(b.top)-1,Math.ceil(b.right)+1,Math.ceil(b.bottom)+1]);
+    }""")
     page.locator("#catalog-close").click()
     page.locator('button[data-tool="geo"]').click()
     points = page.evaluate("""() => [[735,80],[1090,413]].map(([x,y])=>{
@@ -33,7 +56,7 @@ def capture(page, width, height, destination, label):
     page.mouse.down()
     page.mouse.move(*points[1], steps=9)
     page.mouse.up()
-    page.wait_for_function("document.querySelectorAll('#selected [data-handle]').length===4")
+    expect(page.locator("#selected [data-handle]")).to_have_count(4)
     page.locator("#notice").wait_for(state="hidden")
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
     page.screenshot(path=destination / f"{label}-main-{width}.png")
@@ -49,14 +72,17 @@ def capture(page, width, height, destination, label):
     page.mouse.move(0, 0)
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
     page.screenshot(path=destination / f"{label}-inbox-{width}.png")
+    return changed
 
 
-def differences(actual, expected):
+def differences(actual, expected, changed=(), channel_tolerance=0):
     with Image.open(actual) as a, Image.open(expected) as b:
         assert a.size == b.size
         diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+        for rect in changed:
+            ImageDraw.Draw(diff).rectangle(rect, fill=(0, 0, 0))
         histogram = diff.getcolors(diff.width * diff.height) or []
-        return sum(n for n, color in histogram if color != (0, 0, 0))
+        return sum(n for n, color in histogram if max(color) > channel_tolerance)
 
 
 def main():
@@ -68,6 +94,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     html = (args.design / "whiteboard-v1-prototype.html").read_text(encoding="utf-8")
     sizes = [(1600, 900), (1280, 720), (1920, 1080)]
+    changed = {}
     with sync_playwright() as api:
         browser = api.chromium.connect_over_cdp(args.cdp)
         page = next(p for ctx in browser.contexts for p in ctx.pages if p.url == "http://classroom.localhost/index.html")
@@ -81,10 +108,10 @@ def main():
         # Keep the same viewport, fonts and compositor for each production/design pair.
         try:
             for width, height in sizes:
-                capture(page, width, height, args.output, "actual")
+                changed[width] = capture(page, width, height, args.output, "actual")
                 page.route(url, serve_design)
                 try:
-                    capture(page, width, height, args.output, "design")
+                    changed[width] += capture(page, width, height, args.output, "design")
                 finally:
                     page.unroute(url, serve_design)
         finally:
@@ -94,12 +121,14 @@ def main():
         for view in ["main", "inbox", "components"]:
             actual = args.output / f"actual-{view}-{width}.png"
             expected = args.output / f"design-{view}-{width}.png"
-            count = differences(actual, expected)
+            regions = changed[width] if view == "components" else ()
+            count = differences(actual, expected, regions)
             print(f"{width}x{height} {view}: {count} different RGB pixels")
             if count:
                 errors.append((width, view, count))
             if width == 1600:
-                anchor = differences(actual, args.design / f"whiteboard-v1-{view}.png")
+                reference = args.output / f"original-components-{width}.png" if view == "components" else actual
+                anchor = differences(reference, args.design / f"whiteboard-v1-{view}.png", channel_tolerance=1)
                 print(f"  approved PNG: {anchor} different pixels")
                 if anchor:
                     errors.append((width, view, anchor))

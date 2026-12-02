@@ -1,5 +1,24 @@
 use super::*;
 
+// A teacher draws the front square, then the receding edges and back face.
+// The same independent coordinates also stand for unordered worksheet pixels.
+#[test]
+fn a_projected_cube_keeps_its_internal_edges_in_ink_and_pixels() {
+    let faces = vec![
+        vec![[11., 33.], [78., 33.], [78., 99.], [11., 99.], [11., 33.]],
+        vec![[11., 33.], [36., 11.], [103., 11.], [78., 33.]],
+        vec![[103., 11.], [103., 77.], [78., 99.]],
+    ];
+    let mut pixels: Vec<_> = faces.iter().flat_map(|s| sampled_edges(s, false)).collect();
+    pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for fit in [recognize_ink(&faces), fit_outline(&pixels)] {
+        assert!(
+            format!("{fit:?}").contains("\"cube\""),
+            "expected a cube, got {fit:?}"
+        );
+    }
+}
+
 // Centerline sampled from a teacher's framed, rounded outline. The flattened base
 // and pointed top support a triangle as well as a round interpretation.
 #[test]
@@ -33,8 +52,9 @@ fn rounded_classroom_outline_offers_both_interpretations() {
         moved[..=9].to_vec(),
     ];
     for strokes in [vec![outline], pieces] {
-        let Fit::Candidates(choices) = recognize_ink(&strokes) else {
-            panic!("rounded outline should offer a choice without replacing the ink")
+        let fit = recognize_ink(&strokes);
+        let Fit::Candidates(choices) = fit else {
+            panic!("rounded outline should offer a choice without replacing the ink: {fit:?}")
         };
         assert!(
             choices.iter().any(|f| matches!(f, Figure::Triangle(_))),
@@ -59,7 +79,11 @@ fn worksheet_circle_is_positioned_from_pixels_and_incomplete_arcs_are_retained()
         matches!(fit_outline(&ring), Fit::Certain(Figure::Oval { center, radii, .. })
         if distance(center,[68.,51.]) < 1.5 && (radii[0]-32.).abs() < 1.5 && radii[0] == radii[1])
     );
-    assert!(matches!(fit_outline(&ring[..100]), Fit::None));
+    let result = fit_outline(&ring[..100]);
+    assert!(
+        matches!(&result,Fit::Candidates(v) if v.iter().any(|f|matches!(f,Figure::School{kind:"arc",..}))),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -77,6 +101,189 @@ fn an_open_line_and_separately_drawn_rectangle_keep_their_orientation() {
     for expected in [a, b, c, d] {
         assert!(corners.iter().any(|&p| distance(p, expected) < 3.0));
     }
+}
+
+// Exercise the public ink and unordered-pixel entry points. Per-point distortion,
+// translation, raster quantization and reversed stroke order are independent of fitting.
+#[test]
+fn every_school_figure_has_a_fit_from_both_sources() {
+    let mut failures = Vec::new();
+    for t in school::CATALOG.iter() {
+        let width = if t.key == "point" {
+            1.
+        } else {
+            150. * t.aspect.min(1.7)
+        };
+        let height = width / t.aspect;
+        let mut strokes: Vec<Vec<Point>> = t.variants[0]
+            .iter()
+            .map(|line| {
+                let mut s: Vec<_> = line
+                    .windows(2)
+                    .flat_map(|v| {
+                        let a = [110. + width * v[0][0], 75. + height * v[0][1]];
+                        let b = [110. + width * v[1][0], 75. + height * v[1][1]];
+                        let n = (distance(a, b) / 5.).ceil().max(1.) as usize;
+                        (0..n).map(move |j| interpolate(a, b, j as f64 / n as f64))
+                    })
+                    .collect();
+                let p = line.last().unwrap();
+                s.push([110. + width * p[0], 75. + height * p[1]]);
+                for p in &mut s {
+                    p[0] += (p[1] * 0.092).sin() * 0.75;
+                    p[1] += (p[0] * 0.067).cos() * 0.63
+                }
+                s
+            })
+            .collect();
+        strokes.reverse();
+        let mut pixels: Vec<_> = strokes
+            .iter()
+            .flatten()
+            .map(|p| [p[0].round(), p[1].round()])
+            .collect();
+        pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for (source, fit) in [
+            ("ink", recognize_ink(&strokes)),
+            ("pixels", fit_outline(&pixels)),
+        ] {
+            let contains = |f: &Figure| matches!(f,Figure::School{kind,..} if *kind==t.key);
+            let found = match &fit {
+                Fit::Certain(f) => contains(f),
+                Fit::Candidates(v) => v.iter().any(contains),
+                _ => false,
+            };
+            if !found {
+                failures.push(format!("{} {source}: {fit:?}", t.key));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn squared_and_parallel_constructions_snap_to_the_constraints_they_are_named_for() {
+    let ink = vec![vec![
+        [10., 15.],
+        [108., 16.],
+        [110., 113.],
+        [9., 114.],
+        [10., 15.],
+    ]];
+    let Fit::Certain(Figure::School {
+        kind: "square",
+        pts,
+        ..
+    }) = recognize_ink(&ink)
+    else {
+        panic!("square expected")
+    };
+    let sides: Vec<_> = (0..4).map(|i| distance(pts[i], pts[(i + 1) % 4])).collect();
+    assert!(
+        sides.iter().all(|s| (s - sides[0]).abs() < 1e-6),
+        "a recognized square must have four equal sides"
+    );
+    let dot = (pts[1][0] - pts[0][0]) * (pts[2][0] - pts[1][0])
+        + (pts[1][1] - pts[0][1]) * (pts[2][1] - pts[1][1]);
+    assert!(dot.abs() < 1e-6);
+    let trap = vec![vec![
+        [0., 106.],
+        [38., 5.],
+        [117., 7.],
+        [136., 102.],
+        [0., 106.],
+    ]];
+    let Fit::Certain(Figure::School {
+        kind: "trapezoid",
+        pts,
+        ..
+    }) = recognize_ink(&trap)
+    else {
+        panic!("trapezoid expected")
+    };
+    let e = |i: usize| {
+        [
+            pts[(i + 1) % 4][0] - pts[i][0],
+            pts[(i + 1) % 4][1] - pts[i][1],
+        ]
+    };
+    let parallel = |a: Point, b: Point| (a[0] * b[1] - a[1] * b[0]).abs() < 1e-6;
+    assert!(parallel(e(0), e(2)) || parallel(e(1), e(3)));
+}
+
+#[test]
+fn an_unmarked_angle_with_unequal_arms_and_an_irregular_concave_polygon_are_editable() {
+    // Measured in document space, with no guide arc or right-angle box.
+    let angle = vec![[23., 16.], [90., 74.], [49., 81.]];
+    let concave = vec![
+        [17., 9.],
+        [119., 18.],
+        [66., 54.],
+        [114., 106.],
+        [20., 92.],
+        [17., 9.],
+    ];
+    for (v, key) in [(angle, "acute_angle"), (concave, "polygon")] {
+        let mut pixels = sampled_edges(&v, false);
+        pixels.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for fit in [recognize_ink(&[v.clone()]), fit_outline(&pixels)] {
+            let has = |f: &Figure| matches!(f,Figure::School{kind,..}if *kind==key);
+            assert!(
+                match &fit {
+                    Fit::Certain(f) => has(f),
+                    Fit::Candidates(v) => v.iter().any(has),
+                    _ => false,
+                },
+                "{key}: {fit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rounded_triangle_with_no_internal_edges_is_never_auto_converted_to_a_solid() {
+    let vertices = [[25., 150.], [111., 17.], [211., 154.]];
+    let mut stroke = Vec::new();
+    for i in 0..3 {
+        let (p, q, r) = (vertices[i], vertices[(i + 1) % 3], vertices[(i + 2) % 3]);
+        let a = interpolate(p, r, 0.16);
+        let b = interpolate(p, q, 0.16);
+        for j in 0..10 {
+            let t = j as f64 / 10.;
+            stroke.push(interpolate(interpolate(a, p, t), interpolate(p, b, t), t));
+        }
+        for j in 0..12 {
+            stroke.push(interpolate(b, interpolate(q, p, 0.16), j as f64 / 12.));
+        }
+    }
+    stroke.push(stroke[0]);
+    let check = |f: &Figure| {
+        matches!(f, Figure::Triangle(_))
+            || matches!(f,Figure::School{kind,..}if kind.ends_with("triangle"))
+    };
+    for fit in [recognize_ink(&[stroke.clone()]), fit_outline(&stroke)] {
+        assert!(
+            match &fit {
+                Fit::Certain(f) => check(f),
+                Fit::Candidates(v) => v.iter().any(check),
+                Fit::None => false,
+            },
+            "{fit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scalene_teaching_triangle_keeps_the_three_labeled_vertices() {
+    let vertices = [[891., 100.], [757., 395.], [1065., 395.]];
+    let paths = (0..3)
+        .map(|i| vec![vertices[i], vertices[(i + 1) % 3]])
+        .collect::<Vec<_>>();
+    let fit = recognize_ink(&paths);
+    assert!(
+        matches!(&fit,Fit::Certain(Figure::School{kind:"acute_triangle",pts,..}) if vertices.iter().all(|&v|pts.iter().any(|&p|distance(v,p)<1.))),
+        "{fit:?}"
+    );
 }
 
 fn oval_samples(center: Point, radii: Point, angle: f64) -> Vec<Point> {
@@ -126,11 +333,12 @@ fn a_tilted_ellipse_keeps_its_axes_and_a_near_circle_offers_two_distinct_fits() 
 fn open_arcs_letters_scribbles_and_two_adjacent_loops_keep_the_original_marks() {
     let ring = oval_samples([100., 100.], [45., 45.], 0.);
     let arc = ring[12..106].to_vec();
-    assert!(matches!(
-        recognize_ink(std::slice::from_ref(&arc)),
-        Fit::None
-    ));
-    assert!(matches!(fit_outline(&arc), Fit::None));
+    for fit in [recognize_ink(std::slice::from_ref(&arc)), fit_outline(&arc)] {
+        assert!(
+            matches!(fit,Fit::Candidates(ref choices) if choices.iter().any(|f|matches!(f,Figure::School{kind:"arc",..}))),
+            "{fit:?}"
+        );
+    }
     let letter_a = [
         vec![[0., 100.], [38., 0.], [76., 100.]],
         vec![[15., 65.], [60., 65.]],
@@ -146,7 +354,8 @@ fn open_arcs_letters_scribbles_and_two_adjacent_loops_keep_the_original_marks() 
     assert!(matches!(fit_outline(&two.concat()), Fit::None));
     let mut annotated = ring;
     annotated.extend((0..40).map(|i| [80. + i as f64, 100.]));
-    assert!(matches!(fit_outline(&annotated), Fit::None));
+    let result = fit_outline(&annotated);
+    assert!(matches!(result, Fit::None), "{result:?}");
 }
 
 // Three independently drawn sides, in drawing order and at different speeds.
@@ -157,8 +366,9 @@ fn three_pen_strokes_form_one_triangle() {
         vec![[114., 83.], [91., 53.], [59., 13.]],
         vec![[13., 83.], [62., 83.], [113., 84.]],
     ];
-    assert!(matches!(
-        recognize_ink(&ink),
-        Fit::Certain(Figure::Triangle(_))
-    ));
+    let fit = recognize_ink(&ink);
+    assert!(
+        matches!(&fit,Fit::Certain(Figure::School{kind,pts,..}) if kind.ends_with("triangle") && pts.len()==3),
+        "{fit:?}"
+    );
 }
