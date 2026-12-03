@@ -39,6 +39,9 @@ struct Item {
     kind: String,
     #[serde(default)]
     color: String,
+    // Erased contours become independent ink strokes and keep the source outline width.
+    #[serde(default)]
+    width: Option<f64>,
     #[serde(default)]
     asset: String,
     #[serde(default)]
@@ -204,7 +207,11 @@ fn strokes(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> R
     let rgb = u32::from_str_radix(item.color.trim_start_matches('#'), 16)?;
     let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
     style.set_stroke_color(Color::new(channel(16), channel(8), channel(0), 1.));
-    style.set_stroke_width(if item.kind == "grid" { 2.3 } else { 4.1 });
+    let width = item
+        .width
+        .unwrap_or(if item.kind == "grid" { 2.3 } else { 4.1 });
+    ensure!(width.is_finite() && width > 0., "板书线宽必须为正数");
+    style.set_stroke_width(width);
     if item.ty == "ink" {
         let path = PenPath::try_from_elements(pts.into_iter().map(|p| Element::new(p, 1.)))
             .context("空笔迹")?;

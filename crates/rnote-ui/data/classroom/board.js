@@ -125,6 +125,7 @@ const model = {
   ],
   page: 0,
   tool: 'pen',
+  eraserMode: 'local',
   color: inkColor,
   selected: null,
   zoom: 1,
@@ -146,6 +147,7 @@ function record(before) {
   redoStack = [];
 }
 function restore(from, to) {
+  cancelLocalErase();
   cancelPlacement();
   if (!from.length) return;
   to.push(snapshot());
@@ -356,14 +358,17 @@ function ellipseFromFoci(pts) {
     angle: Math.atan2(b.y - a.y, b.x - a.x),
   };
 }
-function arrowPath(a, b) {
+function arrowLines(a, b) {
   const len = distance(a, b) || 1,
     ux = (b.x - a.x) / len,
     uy = (b.y - a.y) / len;
   const head = Math.min(len * 0.26, Math.max(8, len * 0.16));
   const u = point(b.x - head * ux + head * 0.55 * uy, b.y - head * uy - head * 0.55 * ux);
   const v = point(b.x - head * ux - head * 0.55 * uy, b.y - head * uy + head * 0.55 * ux);
-  return pathData([a, b]) + ' ' + pathData([u, b, v]);
+  return [[a, b], [u, b, v]];
+}
+function arrowPath(a, b) {
+  return arrowLines(a, b).map(pathData).join(' ');
 }
 function curvePath(key, pts) {
   const coords = pts.map((p) => p.x + ' ' + p.y);
@@ -704,10 +709,11 @@ for (const type of ['pointerup', 'pointercancel']) {
 }
 window.addEventListener('blur', () => {
   cardPress = null;
+  cancelLocalErase();
   if (gesture?.fromCatalog) openCatalog(true);
 });
 
-function framePath(item) {
+function frameLines(item) {
   const [a, b, , d] = item.pts;
   const template = schoolByKey.get(item.kind);
   const paths = template ? template.variants[item.variant || 0] : frameTemplates[item.kind];
@@ -715,7 +721,7 @@ function framePath(item) {
     if (!template) { x /= 100; y /= 64; }
     return point(a.x + (b.x-a.x)*x + (d.x-a.x)*y, a.y + (b.y-a.y)*x + (d.y-a.y)*y);
   };
-  return paths.map((line) => pathData(line.map(project))).join(' ');
+  return paths.map((line) => line.map(project));
 }
 document.querySelectorAll('[data-group]').forEach(
   (b) =>
@@ -753,6 +759,7 @@ function openDrawer(open) {
   $('ink-palette').hidden = true;
 }
 function showModal(title) {
+  cancelLocalErase();
   if ($('modal').hidden) previousFocus = document.activeElement;
   cancelClassroomLogin();
   $('modal').classList.remove('pair-layer');
@@ -803,12 +810,31 @@ async function insertPicture(file) {
     report(err);
   }
 }
+// Align small tool popovers with their own button even when the dock wraps on a narrow screen.
+function positionToolPopup(popup, trigger) {
+  if (popup.hidden) return;
+  const workspace = $('workspace').getBoundingClientRect();
+  const button = trigger.getBoundingClientRect();
+  const center = button.x + button.width / 2 - workspace.x;
+  const left = Math.max(6, Math.min(center - popup.offsetWidth / 2, workspace.width - popup.offsetWidth - 6));
+  popup.style.left = left + 'px';
+  popup.style.bottom = (workspace.bottom - button.top + 9) + 'px';
+  popup.style.setProperty('--tip-x', (center - left) + 'px');
+}
+function showEraserOptions(open) {
+  $('eraser-options').hidden = !open;
+  $('eraser').setAttribute('aria-expanded', String(open));
+  if (open) positionToolPopup($('eraser-options'), $('eraser'));
+}
 function setTool(tool) {
+  cancelLocalErase();
   if (tool !== 'component') clearPlacement();
   cancelCandidate();
   model.tool = tool;
   $('board').dataset.tool = tool;
+  $('board').dataset.eraseMode = model.eraserMode;
   $('ink-palette').hidden = true;
+  showEraserOptions(false);
   document.querySelectorAll('button[data-tool]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tool === tool);
     b.setAttribute('aria-pressed', String(b.dataset.tool === tool));
@@ -911,7 +937,7 @@ function objNode(item) {
   } else if (item.kind === 'quadbez' || item.kind === 'cubbez') {
     el = svg('path', { d: curvePath(item.kind, p), fill: 'none' });
   } else if (framedSchool(item.kind) || catalogByKey.get(item.kind)?.group === 'axes') {
-    el = svg('path', { d: framePath(item), fill: item.kind === 'point' ? item.color : 'none' });
+    el = svg('path', { d: frameLines(item).map(pathData).join(' '), fill: item.kind === 'point' ? item.color : 'none' });
   } else if (item.kind === 'ellipse' || item.kind === 'circle') {
     const rx = Math.abs(b.x - a.x),
       ry = item.kind === 'circle' ? rx : Math.abs(b.y - a.y);
@@ -936,7 +962,7 @@ function objNode(item) {
   }
   if (item.type !== 'image') {
     el.setAttribute('stroke', item.color);
-    el.setAttribute('stroke-width', item.kind === 'grid' ? '2.3' : '4.1');
+    el.setAttribute('stroke-width', outlineWidth(item));
     el.setAttribute('stroke-linejoin', 'round');
     el.setAttribute('stroke-linecap', 'round');
   }
@@ -1156,12 +1182,157 @@ function objectAt(p) {
       return o.pts.some((q, i) => i && lineError(p, o.pts[i - 1], q) < 12);
     });
 }
+
+// Intersect one outline segment with the round footprint swept between two pointer events.
+// The capsule is the union of its end disks and the rectangle joining their centers.
+function erasedInterval(a, b, from, to, radius) {
+  const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+  if (!length) return lineError(a, from, to) < radius ? [0, 1] : null;
+  let enter = 1, leave = 0;
+  function include(start, end) {
+    const low = Math.max(0, start), high = Math.min(1, end);
+    if (high - low > 1e-9) {
+      enter = Math.min(enter, low);
+      leave = Math.max(leave, high);
+    }
+  }
+  function disk(center) {
+    const x = center.x - a.x, y = center.y - a.y;
+    const normal = (x * dy - y * dx) / length;
+    if (Math.abs(normal) >= radius) return;
+    const along = (x * dx + y * dy) / length;
+    const half = Math.sqrt(radius * radius - normal * normal);
+    include((along - half) / length, (along + half) / length);
+  }
+  function band(origin, delta, low, high) {
+    if (delta === 0) return origin >= low && origin <= high ? [0, 1] : [1, 0];
+    const t0 = (low - origin) / delta, t1 = (high - origin) / delta;
+    return [Math.min(t0, t1), Math.max(t0, t1)];
+  }
+  disk(from);
+  const sweep = distance(from, to);
+  if (sweep) {
+    disk(to);
+    const ux = (to.x - from.x) / sweep, uy = (to.y - from.y) / sweep;
+    const x = a.x - from.x, y = a.y - from.y;
+    const along = band(x * ux + y * uy, dx * ux + dy * uy, 0, sweep);
+    const across = band(y * ux - x * uy, dy * ux - dx * uy, -radius, radius);
+    include(Math.max(along[0], across[0]), Math.min(along[1], across[1]));
+  }
+  return enter < leave ? [enter, leave] : null;
+}
+
+// Keep original vertices outside the sweep and interpolate exact endpoints on crossed segments.
+// A null result keeps an untouched object (and its ID) verbatim.
+function cutPath(points, from, to, radius) {
+  const pieces = [];
+  let piece = [points[0]], changed = false;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const cut = erasedInterval(a, b, from, to, radius);
+    if (!cut) {
+      piece.push(b);
+      continue;
+    }
+    changed = true;
+    const at = (t) => point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    if (cut[0] > 0) piece.push(at(cut[0]));
+    if (piece.length > 1) pieces.push(piece);
+    piece = cut[1] < 1 ? [at(cut[1]), b] : [b];
+  }
+  if (!changed) return null;
+  if (piece.length > 1) pieces.push(piece);
+  // A closed outline has no real break at its first vertex.
+  if (pieces.length > 1 && pieces[0][0] === points[0] &&
+      pieces.at(-1).at(-1) === points.at(-1) && distance(points[0], points.at(-1)) < 1e-6) {
+    const tail = pieces.pop();
+    pieces[0] = tail.concat(pieces[0].slice(1));
+  }
+  return pieces;
+}
+
+function outlineWidth(item) {
+  return item.width ?? (item.kind === 'grid' ? 2.3 : 4.1);
+}
+
+// Use the same visible constructions as the renderer. Sample only curved primitives;
+// grids, arrows and solid projections keep their separate lines and original vertices.
+function outlinePaths(item) {
+  const pts = item.pts;
+  if (item.type === 'ink') return [pts];
+  if (item.kind === 'arrow') return arrowLines(...pts);
+  if (framedSchool(item.kind) || catalogByKey.get(item.kind)?.group === 'axes') return frameLines(item);
+  if (['circle', 'ellipse', 'foci_ellipse', 'quadbez', 'cubbez'].includes(item.kind)) {
+    const curve = $('objects').querySelector('[data-object="' + item.id + '"]');
+    const length = curve.getTotalLength();
+    const steps = Math.max(2, Math.ceil(length / 3));
+    const matrix = curve.transform.baseVal.consolidate()?.matrix;
+    const line = Array.from({ length: steps + 1 }, (_, index) => {
+      const p = curve.getPointAtLength(length * index / steps);
+      const q = matrix ? p.matrixTransform(matrix) : p;
+      return point(q.x, q.y);
+    });
+    if (curve.localName === 'ellipse') line[steps] = line[0];
+    return [line];
+  }
+  if (item.kind === 'rect' || item.kind === 'triangle' || item.kind === 'polygon' || schoolByKey.get(item.kind)?.polygon) {
+    const corners = item.kind === 'rect' && pts.length === 2 ? rectanglePoints(bounds(item)) : pts;
+    return [[...corners, corners[0]]];
+  }
+  return [pts];
+}
+
+function eraseBetween(from, to) {
+  let changed = false;
+  const sweep = box([from, to]);
+  const remaining = page().items.flatMap((item) => {
+    if (item.type === 'image') return [item];
+    let entry = gesture.outlines.get(item);
+    if (!entry) {
+      entry = { bounds: item.kind === 'arrow' ? box(arrowLines(...item.pts).flat()) : bounds(item) };
+      gesture.outlines.set(item, entry);
+    }
+    const width = outlineWidth(item), radius = gesture.radius + width / 2;
+    const b = entry.bounds;
+    if (sweep.x > b.x + b.w + radius || sweep.x + sweep.w < b.x - radius ||
+        sweep.y > b.y + b.h + radius || sweep.y + sweep.h < b.y - radius) return [item];
+    entry.paths ??= outlinePaths(item);
+    const cuts = entry.paths.map((pts) => cutPath(pts, from, to, radius));
+    if (cuts.every((cut) => cut === null)) return [item];
+    changed = true;
+    return cuts.flatMap((cut, i) => (cut ?? [entry.paths[i]]).map((pts) => {
+      const fragment = stroke(pts, item.color);
+      if (width !== 4.1) fragment.width = width;
+      return fragment;
+    }));
+  });
+  if (changed) page().items = remaining;
+  return changed;
+}
+
+function advanceEraser(event) {
+  let changed = false;
+  // A pen can report several turns in one browser event. Keep all of them, including pointerup.
+  for (const sample of [...(event.getCoalescedEvents?.() ?? []), event]) {
+    const p = local(sample);
+    if (p.x === gesture.last.x && p.y === gesture.last.y) continue;
+    if (eraseBetween(gesture.last, p)) changed = true;
+    gesture.last = p;
+  }
+  if (changed) render();
+}
+
 function drawGesture() {
   const g = $('gesture');
   g.replaceChildren();
   if (!gesture) return;
   if (gesture.mode === 'component') {
     previewComponent(gesture, gesture.last);
+  } else if (gesture.mode === 'eraser') {
+    g.append(svg('circle', {
+      cx: gesture.last.x, cy: gesture.last.y, r: gesture.radius,
+      fill: '#ffffff33', stroke: '#316a57', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke',
+    }));
   } else if (gesture.mode === 'geo') {
     const v = box([gesture.start, gesture.last]);
     g.append(
@@ -1267,14 +1438,18 @@ $('board').addEventListener('pointerdown', (e) => {
       start: p,
     };
   } else if (mode === 'eraser') {
-    const item = objectAt(p);
-    if (item) {
-      page().items = page().items.filter((o) => o.id !== item.id);
-      model.selected = null;
-      record(old);
-      render();
+    model.selected = null;
+    if (model.eraserMode === 'object') {
+      const item = objectAt(p);
+      if (item) {
+        page().items = page().items.filter((o) => o.id !== item.id);
+        record(old);
+        render();
+      }
+      return;
     }
-    return;
+    gesture = { mode, last: p, before: old, radius: 14 / $('world').getScreenCTM().a, outlines: new WeakMap() };
+    if (eraseBetween(p, p)) render();
   } else {
     model.selected = null;
     renderSelected();
@@ -1296,6 +1471,11 @@ $('board').addEventListener('pointermove', (e) => {
     return;
   }
   if (gesture.pointer !== e.pointerId) return;
+  if (gesture.mode === 'eraser') {
+    advanceEraser(e);
+    drawGesture();
+    return;
+  }
   const p = local(e);
   gesture.last = gesture.fromCatalog && !overBoard(e) ? null : p;
   if (gesture.mode === 'pen') {
@@ -1311,6 +1491,10 @@ function finishBoardGesture(e) {
   if (!gesture || gesture.pointer !== e.pointerId) return;
   const g = gesture,
     p = local(e);
+  if (g.mode === 'eraser') {
+    advanceEraser(e);
+    record(g.before);
+  }
   if (g.mode === 'component') {
     if (g.fromCatalog && !overBoard(e)) {
       openCatalog(true);
@@ -1340,28 +1524,58 @@ function finishBoardGesture(e) {
   render();
 }
 $('board').addEventListener('pointerup', finishBoardGesture);
-$('board').addEventListener('pointercancel', (e) => {
-  if (!gesture || gesture.pointer !== e.pointerId) return;
+function cancelBoardGesture() {
   if (gesture.fromCatalog) {
     openCatalog(true);
     return;
   }
   const old = JSON.parse(gesture.before);
+  const pointer = gesture.pointer;
   model.pages = old.pages;
   model.page = old.page;
   gesture = null;
+  if ($('board').hasPointerCapture(pointer)) $('board').releasePointerCapture(pointer);
   drawGesture();
   render();
+}
+function cancelLocalErase() {
+  if (gesture?.mode === 'eraser') cancelBoardGesture();
+}
+$('board').addEventListener('pointercancel', (e) => {
+  if (gesture?.pointer === e.pointerId) cancelBoardGesture();
+});
+$('board').addEventListener('lostpointercapture', (e) => {
+  if (gesture?.pointer === e.pointerId) cancelLocalErase();
 });
 document.querySelectorAll('button[data-tool]').forEach(
   (b) =>
-    (b.onclick = () => {
+    (b.onclick = (event) => {
+      const openOptions = b.dataset.tool === 'eraser' && $('eraser-options').hidden;
       model.selected = null;
       setTool(b.dataset.tool);
+      if (openOptions) {
+        showEraserOptions(true);
+        if (event.detail === 0) $('eraser-options').querySelector('[aria-pressed="true"]').focus();
+      }
       renderSelected();
       if (model.tool === 'geo') notify('用笔框住一个图形');
     })
 );
+for (const option of $('eraser-options').querySelectorAll('[data-erase-mode]')) {
+  option.onclick = () => {
+    model.eraserMode = option.dataset.eraseMode;
+    $('board').dataset.eraseMode = model.eraserMode;
+    for (const button of $('eraser-options').querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button === option));
+    }
+    $('eraser').title = '橡皮 · ' + option.textContent;
+    showEraserOptions(false);
+    $('eraser').focus();
+  };
+}
+document.addEventListener('pointerdown', (event) => {
+  if (!$('eraser-options').hidden && !event.target.closest('#eraser, #eraser-options')) showEraserOptions(false);
+});
 document.querySelectorAll('[data-filter]').forEach(
   (b) =>
     (b.onclick = () => {
@@ -1370,7 +1584,9 @@ document.querySelectorAll('[data-filter]').forEach(
     })
 );
 $('colors').onclick = () => {
+  showEraserOptions(false);
   $('ink-palette').hidden = !$('ink-palette').hidden;
+  positionToolPopup($('ink-palette'), $('colors'));
   cancelCandidate();
 };
 for (const [name, col] of [
@@ -1421,6 +1637,7 @@ function lessonLayer(p) {
 }
 function loadDocument(data) {
   if (!data) return;
+  cancelLocalErase();
   cancelPlacement();
   model.pages = data.pages;
   model.page = data.page;
@@ -1485,6 +1702,7 @@ window.classroomWindowState = (expanded) => {
 };
 $('full').onclick = () => native('toggleMaximize').catch(report);
 function switchPage(n) {
+  cancelLocalErase();
   if (n < 0 || n >= model.pages.length) return;
   cancelPlacement();
   model.page = n;
@@ -1495,6 +1713,7 @@ function switchPage(n) {
 $('prev').onclick = () => switchPage(model.page - 1);
 $('next').onclick = () => switchPage(model.page + 1);
 $('add-page').onclick = () => {
+  cancelLocalErase();
   const old = snapshot();
   model.pages.push({ lesson: false, items: [] });
   switchPage(model.pages.length - 1);
@@ -1554,6 +1773,10 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    if (!$('eraser-options').hidden) {
+      showEraserOptions(false);
+      $('eraser').focus();
+    }
     cancelCandidate();
     cancelPlacement();
     closeModal();
@@ -1579,3 +1802,7 @@ native('open').then(loadDocument).catch(report);
 void checkClassroomAccount();
 if (location.hash === '#components') openCatalog(true);
 new ResizeObserver(renderSelected).observe($('paper'));
+window.addEventListener('resize', () => {
+  positionToolPopup($('eraser-options'), $('eraser'));
+  positionToolPopup($('ink-palette'), $('colors'));
+});

@@ -46,6 +46,7 @@ button:not(:disabled):hover { background-color:#edf3ec }
 #world, #world * { pointer-events:none }
 #board[data-tool="pen"],#board[data-tool="geo"] { cursor:crosshair }
 #board[data-tool="eraser"] { cursor:cell }
+#board[data-tool="eraser"][data-erase-mode="local"] { cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='white' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='%23316a57' stroke-width='1.5'/%3E%3C/svg%3E") 16 16,crosshair }
 .lesson-title { font-family:KaiTi,STKaiti,"Microsoft YaHei",serif; font-size:58px; font-weight:700; fill:#263b30 }
 .lesson-ink { font-family:KaiTi,STKaiti,"Microsoft YaHei",serif; font-size:30px; fill:#354738 }
 .math-ink { font-family:"Cambria Math",Georgia,KaiTi,serif; font-size:33px; font-style:italic; fill:#25443b }
@@ -65,6 +66,9 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .tool { display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:65px; height:60px; gap:3px; padding:0 7px; border-radius:13px; font-size:14px; line-height:17px; font-weight:600 }
 .tool.active { background:var(--teal)!important; color:white }
 .tool svg { width:23px; height:23px }
+#eraser { position:relative }
+#eraser::after { content:""; position:absolute; top:10px; right:8px; border:4px solid transparent; border-top-color:currentColor }
+#eraser-options .act[aria-pressed="true"] { background:var(--teal); color:white }
 .tool.geo { min-width:122px; color:var(--teal); background:#e7f3e9 }
 .tool.geo.active { color:white }
 .tool-divider { width:1px; height:34px; margin:0 5px; background:var(--line) }
@@ -93,6 +97,8 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .act.primary { color:white; background:var(--teal) }
 .act.primary:hover { background:#104b3d }
 .mini-pop { position:absolute; z-index:9; left:50%; transform:translateX(-50%); bottom:96px; border-radius:15px; padding:12px 16px; max-width:calc(100% - 20px) }
+.tool-popup { transform:none; padding:6px }
+.tool-popup::after { content:""; position:absolute; bottom:-5px; left:var(--tip-x); width:8px; height:8px; background:var(--chrome); border:solid #cfd9cc; border-width:0 1px 1px 0; transform:translateX(-50%) rotate(45deg); pointer-events:none }
 .pop-label { margin:0 0 5px; color:#3d5143; font-size:14px; font-weight:650 }
 .choice { gap:5px }
 .color-option { width:48px; height:48px; display:grid; place-items:center; border-radius:10px }
@@ -260,7 +266,7 @@ button:not(:disabled):hover { background-color:#edf3ec }
       <button class="tool" data-tool="select"><i data-icon="cursor"></i>选择</button>
       <button class="tool active" data-tool="pen"><i data-icon="pen"></i>画笔</button>
       <button class="paint" id="colors" aria-label="选择笔色" title="笔色"><span class="swatch"></span></button>
-      <button class="tool" data-tool="eraser"><i data-icon="eraser"></i>橡皮</button>
+      <button class="tool" id="eraser" data-tool="eraser" aria-controls="eraser-options" aria-expanded="false" title="橡皮 · 局部擦除"><i data-icon="eraser"></i>橡皮</button>
       <span class="tool-divider"></span>
       <button class="tool geo" data-tool="geo"><i data-icon="shape"></i>框选转几何图</button>
       <span class="tool-divider"></span>
@@ -272,7 +278,13 @@ button:not(:disabled):hover { background-color:#edf3ec }
       <button class="icon-btn" id="larger" aria-label="放大" title="放大"><i data-icon="plus"></i></button>
     </div>
   </div>
-  <aside id="ink-palette" class="mini-pop" aria-label="笔色" hidden><p class="pop-label">笔色</p><div class="choice" id="swatches"></div></aside>
+  <aside id="ink-palette" class="mini-pop tool-popup" aria-label="笔色" hidden><p class="pop-label">笔色</p><div class="choice" id="swatches"></div></aside>
+  <aside id="eraser-options" class="mini-pop tool-popup" aria-label="橡皮类型" hidden>
+    <div class="choice">
+      <button class="act" data-erase-mode="local" aria-pressed="true">局部擦除</button>
+      <button class="act" data-erase-mode="object" aria-pressed="false">整对象擦除</button>
+    </div>
+  </aside>
   <aside id="candidates" class="mini-pop" aria-label="选择几何图形" hidden>
     <p class="pop-label">选择要生成的图形</p><div class="pop-actions" id="candidate-actions"></div>
   </aside>

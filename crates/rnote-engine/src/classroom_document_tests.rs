@@ -2,6 +2,35 @@ use super::*;
 use crate::{engine::EngineSnapshot, strokes::Stroke};
 
 #[test]
+fn erased_grid_fragments_keep_their_width_in_native_ink() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fragments.rnote");
+    let scene = serde_json::json!({"page":0,"pages":[{"items":[
+        {"id":1,"type":"ink","color":"#177a5c","width":2.3,"pts":[{"x":10,"y":20},{"x":40,"y":20}]},
+        {"id":2,"type":"ink","color":"#177a5c","pts":[{"x":60,"y":20},{"x":90,"y":20}]}
+    ]}]});
+    save(&file, &scene, &[None], &|_| {
+        anyhow::bail!("unexpected image")
+    })
+    .unwrap();
+    let snap = futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(
+        std::fs::read(&file).unwrap(),
+    ))
+    .unwrap();
+    let mut widths: Vec<_> = snap
+        .stroke_components
+        .values()
+        .map(|s| match s.as_ref() {
+            Stroke::BrushStroke(ink) => ink.style.stroke_width(),
+            _ => panic!("expected native ink"),
+        })
+        .collect();
+    widths.sort_by(f64::total_cmp);
+    assert_eq!(widths, vec![2.3, 4.1]);
+    assert_eq!(open(&file).unwrap().0, scene);
+}
+
+#[test]
 fn native_board_round_trip_preserves_editable_objects_and_pages() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("板书.rnote");
