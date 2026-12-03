@@ -9,7 +9,7 @@
 
 #ifdef ClassroomPayload
     ; Compile the verified portable tree directly with ISCC /DClassroomPayload=<absolute directory>.
-    #define MyAppVersion GetVersionNumbersString(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
+    #define MyAppVersion GetFileVersionString(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
     #define meson_source_root AddBackslash(SourcePath) + ".."
     #define setup_output ExtractFileDir(ClassroomPayload)
     #define setup_basename "OlaWhiteboard-User-Setup"
@@ -41,7 +41,7 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={localappdata}\Programs\OlaWhiteboard
-InfoBeforeFile={#meson_source_root}\build-aux\installer\开源说明.txt
+InfoBeforeFile={#meson_source_root}\build-aux\installer\欧拉白板简介.txt
 DisableWelcomePage=no
 WizardImageFile={#meson_source_root}\build-aux\installer\ola-wizard.bmp
 WizardSmallImageFile={#meson_source_root}\build-aux\installer\ola-wizard-small.bmp
@@ -65,10 +65,10 @@ Name: "zhcn"; MessagesFile: "{#meson_source_root}\build-aux\installer\ChineseSim
 
 [Messages]
 SetupWindowTitle=欧拉老师 · 欧拉白板安装程序
-WelcomeLabel1=欢迎安装欧拉白板
+WelcomeLabel1=欢迎安装欧拉白板 {#MyAppVersion}
 WelcomeLabel2=欧拉白板是欧拉老师的课堂板书工具。您可以书写板书、插入几何组件，并登录云盘打开备课资料。%n%n程序将安装到当前 Windows 用户目录。
-WizardInfoBefore=开源软件说明
-InfoBeforeLabel=欧拉白板包含以下开源软件。点击“下一步”继续。
+WizardInfoBefore=欧拉白板简介
+InfoBeforeLabel=在课堂大屏上书写、绘图和展示资料。
 FinishedHeadingLabel=欧拉白板已安装
 FinishedLabel=您可以从开始菜单或桌面快捷方式打开欧拉白板。
 FinishedLabelNoIcons=您可以从安装目录打开欧拉白板。
