@@ -14,3 +14,4 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 rcgen = "0.13"
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+qrcodegen = "1.8"

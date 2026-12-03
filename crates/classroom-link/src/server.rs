@@ -100,21 +100,70 @@ impl Classroom {
                 break;
             };
             let mut req = req;
+            if req.method() == &Method::Post && req.url() == "/lan/v1/pairings" {
+                match link.begin_pairing(&mut req) {
+                    Ok(rx) => {
+                        // The bounded approval queue waits independently of the four file workers.
+                        let device = link.fingerprint.clone();
+                        let name = link.name.clone();
+                        thread::spawn(move || {
+                            let grant = rx.recv_timeout(Duration::from_secs(60)).ok().flatten();
+                            let result = grant.map(|g| json!({"deviceId":device,"screenName":name,"token":g.token,"expiresInSecs":g.expires_in_secs}))
+                                .ok_or_else(|| (403, "大屏未确认配对，请重试".into()));
+                            Self::respond(req, result);
+                        });
+                    }
+                    Err(e) => Self::respond(req, Err(e)),
+                }
+                continue;
+            }
             let result = link.route(&mut req);
-            let (status, body) = match result {
-                Ok(v) => (200, v),
-                Err((status, msg)) => (status, json!({"error":msg})),
-            };
-            let _ = req.respond(
-                Response::from_string(body.to_string())
-                    .with_status_code(status)
-                    .with_header(
-                        Header::from_bytes("Content-Type", "application/json; charset=utf-8")
-                            .unwrap(),
-                    )
-                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()),
-            );
+            Self::respond(req, result);
         }
+    }
+
+    fn respond(req: Request, result: Result<Value, (u16, String)>) {
+        let (status, body) = match result {
+            Ok(v) => (200, v),
+            Err((s, msg)) => (s, json!({"error":msg})),
+        };
+        let _ = req.respond(
+            Response::from_string(body.to_string())
+                .with_status_code(status)
+                .with_header(
+                    Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap(),
+                )
+                .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()),
+        );
+    }
+
+    fn begin_pairing(
+        &self,
+        req: &mut Request,
+    ) -> Result<std::sync::mpsc::Receiver<Option<crate::Grant>>, (u16, String)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Pair {
+            code: Option<String>,
+            invite: Option<String>,
+            device_name: String,
+            #[serde(default)]
+            teacher_name: String,
+            source_key: Option<String>,
+        }
+        let p: Pair = read_json(req).map_err(|_| (400, "配对请求无效".to_owned()))?;
+        let mut pairings = self.pairings.lock().unwrap();
+        let key = p.source_key.as_deref();
+        match (p.code, p.invite) {
+            (Some(code), None) => {
+                pairings.request_code(&p.device_name, &p.teacher_name, key, &code)
+            }
+            (None, Some(invite)) => {
+                pairings.request_invite(&p.device_name, &p.teacher_name, key, &invite)
+            }
+            _ => return Err((400, "请选择一种配对方式".into())),
+        }
+        .map_err(|e| (403, e.to_string()))
     }
 
     fn route(&self, req: &mut Request) -> Result<Value, (u16, String)> {
@@ -122,29 +171,8 @@ impl Classroom {
         let route = req.url().to_owned();
         let error = |code, msg: &str| (code, msg.to_string());
         if method == Method::Get && route == "/lan/v1/display" {
-            return Ok(json!({"deviceId":self.fingerprint,"screenName":self.name}));
-        }
-        if method == Method::Post && route == "/lan/v1/pairings" {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Pair {
-                code: String,
-                device_name: String,
-            }
-            let pair: Pair = read_json(req).map_err(|_| error(400, "配对请求无效"))?;
-            let rx = self
-                .pairings
-                .lock()
-                .unwrap()
-                .request(&pair.device_name, &pair.code)
-                .map_err(|e| error(403, &e.to_string()))?;
-            let grant = rx
-                .recv_timeout(Duration::from_secs(60))
-                .ok()
-                .flatten()
-                .ok_or_else(|| error(403, "大屏未确认配对，请重试"))?;
             return Ok(
-                json!({"deviceId":self.fingerprint,"screenName":self.name,"token":grant.token,"expiresInSecs":grant.expires_in_secs}),
+                json!({"deviceId":self.fingerprint,"screenName":self.name,"pairingVersion":2}),
             );
         }
         let bearer = req
@@ -159,6 +187,12 @@ impl Classroom {
             .unwrap()
             .sender(bearer)
             .ok_or_else(|| error(401, "请重新配对大屏"))?;
+        if route == "/lan/v1/presence" && (method == Method::Get || method == Method::Delete) {
+            if method == Method::Delete {
+                self.pairings.lock().unwrap().disconnect(bearer);
+            }
+            return Ok(json!({"ok":true}));
+        }
         if method == Method::Post && route == "/lan/v1/transfers" {
             let manifest: Manifest = read_json(req).map_err(|_| error(400, "资料清单无效"))?;
             return self

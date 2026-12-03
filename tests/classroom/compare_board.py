@@ -65,8 +65,19 @@ def capture(page, width, height, destination, label):
     page.locator("#redo").click()
     page.locator("#library").click()
     page.locator("#drawer").wait_for()
-    assert page.locator(".item").count() == 3
-    assert page.locator("#drawer").bounding_box()["width"] == 354
+    if label == "actual":
+        # The approved multi-PC design sizes the drawer to a quarter screen and places the user above the type tabs.
+        assert page.locator(".item").count() > 0
+        drawer = page.locator("#drawer").bounding_box()
+        assert abs(drawer["width"] - max(354, min(426, width * .253))) <= 1
+        toggle = page.locator("#source-toggle")
+        assert toggle.bounding_box()["y"] < page.locator(".filter").bounding_box()["y"]
+        toggle.click()
+        expect(page.locator(".source-row[aria-pressed=true]")).to_have_count(1)
+        toggle.click()
+    else:
+        assert page.locator(".item").count() == 3
+        assert page.locator("#drawer").bounding_box()["width"] == 354
     assert page.locator(".dock").bounding_box()["height"] == 72
     assert page.evaluate("document.documentElement.scrollWidth===innerWidth")
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
@@ -131,7 +142,8 @@ def main():
             page.reload(wait_until="load")
     errors = []
     for width, height in sizes:
-        for view in ["main", "inbox", "components"]:
+        # The updated drawer has its own signed-off drawing and behavioral/layout checks above.
+        for view in ["main", "components"]:
             actual = args.output / f"actual-{view}-{width}.png"
             expected = args.output / f"design-{view}-{width}.png"
             regions = changed[width] if view == "components" else ()

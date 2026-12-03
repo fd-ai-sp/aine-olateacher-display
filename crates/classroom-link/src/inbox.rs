@@ -46,6 +46,7 @@ pub struct Receipt {
 pub struct SavedFile {
     pub id: String,
     pub display_name: String,
+    pub sender_id: String,
     pub sender_name: String,
     pub saved_at: i64,
     pub content_type: String,
@@ -246,7 +247,7 @@ impl Inbox {
 
     pub fn saved(&self) -> Result<Vec<SavedFile>> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT id,manifest,sender_name,saved_at FROM transfers WHERE state='saved' ORDER BY saved_at DESC,rowid DESC")?;
+        let mut stmt = db.prepare("SELECT id,manifest,sender_name,saved_at,sender FROM transfers WHERE state='saved' ORDER BY saved_at DESC,rowid DESC")?;
         let mut rows = stmt.query([])?;
         let mut files = Vec::new();
         while let Some(row) = rows.next()? {
@@ -259,6 +260,7 @@ impl Inbox {
                 display_name: m.display_name,
                 content_type: m.content_type,
                 sender_name: row.get(2)?,
+                sender_id: row.get(4)?,
                 saved_at: row.get(3)?,
             });
         }

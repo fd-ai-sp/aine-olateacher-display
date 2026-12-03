@@ -109,24 +109,66 @@ impl Host {
             },
         }
     }
+    /// Prefer the interface used by the default route over virtual adapters. UDP connect selects a route without sending a packet.
+    fn addresses(port: u16) -> Vec<String> {
+        let preferred = std::net::UdpSocket::bind("0.0.0.0:0").ok().and_then(|s| {
+            s.connect("192.0.2.1:9").ok()?;
+            Some(s.local_addr().ok()?.ip())
+        });
+        let mut ips: Vec<_> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|a| match a.ip() {
+                std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some(ip),
+                _ => None,
+            })
+            .collect();
+        ips.sort_by_key(|ip| {
+            (
+                Some(std::net::IpAddr::V4(*ip)) != preferred,
+                ip.is_link_local(),
+                *ip,
+            )
+        });
+        ips.dedup();
+        ips.into_iter().map(|ip| format!("{ip}:{port}")).collect()
+    }
+
     fn call(&self, action: &str, args: &Value) -> Result<Value> {
         let link = || self.link.as_ref().context("局域网接收服务未启动");
         let asset = || args["id"].as_str().context("缺少资料编号");
         match action {
-            "state"=>Ok(json!({"online":self.link.is_some(),"revision":self.link.as_ref().map_or(0,|s|s.received.load(Ordering::Relaxed)),"pending":self.link.as_ref().and_then(|s|s.pairings.lock().unwrap().pending_name().map(str::to_owned))})),
+            "state"=>{
+                let (peers,pending)=self.link.as_ref().map(|s|{
+                    let p=s.pairings.lock().unwrap(); (p.online(),p.pending())
+                }).unwrap_or_default();
+                Ok(json!({"online":self.link.is_some(),"revision":self.link.as_ref().map_or(0,|s|s.received.load(Ordering::Relaxed)),"peers":peers,"pending":pending}))
+            }
             "files"=>Ok(Value::Array(self.files()?.into_iter().map(|f|{
                 let (ty,kind)=match f.content_type.as_str() {"image/png"|"image/jpeg"=>("image","image"),"text/html"=>("doc","html"),_=>("doc","pdf")};
-                json!({"id":f.id,"name":f.display_name,"sender":f.sender_name,"savedAt":f.saved_at,"type":ty,"kind":kind})
+                json!({"id":f.id,"name":f.display_name,"sender":f.sender_name,"senderId":f.sender_id,"savedAt":f.saved_at,"type":ty,"kind":kind})
             }).collect())),
             "connection"=>{
-                let addresses=self.link.as_ref().map(|l|{
-                    let mut addresses=if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|a|!a.is_loopback() && a.ip().is_ipv4()).map(|a|format!("{}:{}",a.ip(),l.port)).collect::<Vec<_>>();
-                    addresses.sort();addresses.dedup();addresses
-                }).unwrap_or_default();
-                Ok(json!({"name":std::env::var("COMPUTERNAME").unwrap_or_else(|_|"欧拉白板".into()),"fingerprint":self.link.as_ref().map(|s|s.fingerprint.as_str()).unwrap_or(""),"addresses":addresses}))
+                let l=link()?;
+                Ok(json!({"name":l.name,"fingerprint":l.fingerprint,"addresses":Self::addresses(l.port)}))
+            }
+            "invitation"=>{
+                let l=link()?;
+                let addresses=Self::addresses(l.port);
+                let address=addresses.first().context("请将白板连接到教室局域网")?;
+                let invite=l.pairings.lock().unwrap().invite();
+                let fragment=url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("whiteboard","1").append_pair("address",address)
+                    .append_pair("fingerprint",&l.fingerprint).append_pair("invite",&invite).append_pair("name",&l.name).finish();
+                let (size,path)=classroom_link::qr_path(&format!("https://olateacher.amdox.com.cn/mobile/assistant/#{fragment}"))?;
+                Ok(json!({"size":size,"path":path,"id":invite}))
             }
             "code"=>Ok(json!(link()?.pairings.lock().unwrap().issue_code())),
-            "decide"=>{link()?.pairings.lock().unwrap().decide(args["allow"].as_bool().context("缺少配对决定")?);Ok(Value::Null)}
+            "decide"=>{
+                let allow=args["allow"].as_bool().context("缺少配对决定")?;
+                ensure!(link()?.pairings.lock().unwrap().decide_request(asset()?,allow),"请求已过期，请让对方重新连接");
+                Ok(Value::Null)
+            }
             "teachingPage"=>{
                 let f=self.file(asset()?)?;
                 ensure!(f.content_type=="text/html","请选择教学网页");

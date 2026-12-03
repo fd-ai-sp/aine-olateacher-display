@@ -5,6 +5,8 @@ const icons = {
   components:
     '<path d="m5.5 2 4.1 7H1.4z"/><rect x="13" y="3" width="8" height="8" rx="1.4"/><circle cx="6" cy="17" r="4"/><path d="m16.5 13 4.4 4.3-4.4 4.2-4.4-4.2z"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  monitor: '<rect x="2" y="3" width="20" height="15" rx="2"></rect><path d="m7 22 1-4m9 4-1-4"></path>',
+  check: '<path d="m4 12 5 5L20 6"></path>',
   menu: '<path d="m6 9 6 6 6-6"></path>',
   folder:
     '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path>',
@@ -187,6 +189,7 @@ window.classroomReply = (id, ok, value) => {
 };
 const report = (err) => notify(err.message || '操作失败，请重试');
 const resources = [];
+let peers = [], sourceId = localStorage.getItem('classroom.source') || '', pendingSignature = '';
 let filter = 'all',
   previousFocus = null,
   connected = false,
@@ -202,17 +205,24 @@ async function refreshClassroom() {
     connected = state.online;
     $('pair').querySelector('span:last-child').textContent = connected ? '课堂连接' : '局域网未连';
     $('pair').querySelector('.lamp').style.background = connected ? '' : '#919c91';
-    if (state.revision !== lastRevision) {
+    const changed = state.revision !== lastRevision;
+    const nextPeers = state.peers || [];
+    const rosterChanged = JSON.stringify(peers) !== JSON.stringify(nextPeers);
+    peers = nextPeers;
+    if (changed) {
       const files = await native('files');
       resources.splice(0, resources.length, ...files);
-      listFiles();
       if (lastRevision !== null) notify('收到新的课堂资料');
       lastRevision = state.revision;
     }
-    if (currentPair && !$('modal').hidden) {
-      currentPair.pending.textContent = state.pending ? state.pending + ' 请求配对' : '';
-      currentPair.choices.hidden = !state.pending;
-    }
+    if (changed || rosterChanged) listFiles();
+    const pending = Array.isArray(state.pending) ? state.pending : [];
+    const signature = JSON.stringify(pending);
+    if (currentPair) {
+      if (currentPair.signature !== signature) renderApprovals(currentPair, pending, signature);
+      if (currentPair.tab === 'qr' && Date.now() >= currentPair.refreshAt) await renderInvite(currentPair);
+    } else if (pending.length && signature !== pendingSignature) notify('有电脑请求配对，请打开课堂连接');
+    pendingSignature = signature;
   } catch (err) {
     if (lastRevision === null) report(err);
   } finally {
@@ -775,6 +785,7 @@ function openDrawer(open) {
     openCatalog(false);
     cancelPlacement();
   }
+  if (!open) setSourcesOpen(false);
   $('drawer').hidden = !open;
   $('workspace').classList.toggle('drawer-open', open);
   $('library').setAttribute('aria-expanded', String(open));
@@ -782,6 +793,8 @@ function openDrawer(open) {
 }
 function showModal(title) {
   if ($('modal').hidden) previousFocus = document.activeElement;
+  currentPair = null;
+  $('modal').classList.remove('pair-layer');
   $('modal-title').textContent = title;
   $('modal-content').replaceChildren();
   $('modal').hidden = false;
@@ -864,14 +877,68 @@ function receivedTime(timestamp) {
   return day + ' ' + [t.getHours(), t.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+function setSourcesOpen(open) {
+  $('source-options').hidden = !open;
+  $('source-toggle').setAttribute('aria-expanded', String(open));
+}
+$('source-toggle').onclick = () => setSourcesOpen($('source-options').hidden);
+$('drawer').addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('source-options').hidden) {
+    e.stopPropagation(); setSourcesOpen(false); $('source-toggle').focus();
+  }
+});
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#source-options,#source-toggle')) setSourcesOpen(false);
+});
+
+function renderSources() {
+  const sources = new Map(peers.map(p => [p.id, { ...p, online: true }]));
+  for (const file of resources) {
+    const id = file.senderId || file.sender;
+    if (!sources.has(id)) sources.set(id, { id, name: file.sender, online: false });
+  }
+  // The initial paint runs before native receipts arrive. Keep the remembered source through that empty paint.
+  if (sources.size && !sources.has(sourceId)) sourceId = sources.keys().next().value;
+  const selected = sources.get(sourceId);
+  $('peer-count').textContent = peers.length + ' 台 PC 已连接';
+  $('source-toggle').disabled = !selected;
+  $('source-toggle').firstElementChild.textContent = selected?.name || '暂无连接用户';
+  const options = $('source-options');
+  const focused = options.contains(document.activeElement) ? document.activeElement.dataset.sourceId : null;
+  const rows = [...sources.values()].sort((a,b) =>
+    Number(b.id === sourceId) - Number(a.id === sourceId) || a.name.localeCompare(b.name, 'zh-CN'));
+  options.replaceChildren();
+  for (const source of rows) {
+    const row = button('', () => {
+      sourceId = source.id; localStorage.setItem('classroom.source', sourceId);
+      setSourcesOpen(false); listFiles(); $('source-toggle').focus();
+    }, 'source-row');
+    row.dataset.sourceId = source.id;
+    const checked = source.id === sourceId;
+    row.setAttribute('aria-pressed', String(checked));
+    const check = document.createElement('span');
+    check.className = 'source-check'; if (checked) check.innerHTML = svgIcon('check');
+    const label = document.createElement('span'), name = document.createElement('strong'), detail = document.createElement('small');
+    label.className = 'source-name'; detail.className = 'source-detail';
+    const [teacher, device] = source.name.split(' · ');
+    name.textContent = teacher; detail.textContent = device || '欧拉老师 PC';
+    label.append(name,detail);
+    const status = document.createElement('span');
+    status.className = 'source-status' + (source.online ? ' online' : '');
+    status.textContent = source.online ? '在线' : '离线';
+    row.append(check,label,status); options.append(row);
+    if (source.id === focused) row.focus({preventScroll:true});
+  }
+}
 function listFiles() {
+  renderSources();
   document.querySelector('#library .pill-count').textContent = resources.length;
   const list = $('file-list');
   list.replaceChildren();
   document
     .querySelectorAll('[data-filter]')
     .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === filter)));
-  const matches = resources.filter((f) => filter === 'all' || f.type === filter);
+  const matches = resources.filter(f => (f.senderId || f.sender) === sourceId && (filter === 'all' || f.type === filter));
   if (!matches.length) list.append(paragraph('暂无收到的资料'));
   for (const f of matches) {
     const row = document.createElement('article');
@@ -885,7 +952,7 @@ function listFiles() {
       name = document.createElement('strong'),
       meta = document.createElement('small');
     name.textContent = f.name;
-    meta.textContent = f.sender + ' · ' + receivedTime(f.savedAt);
+    meta.textContent = f.sender.split(' · ')[0] + ' · ' + receivedTime(f.savedAt);
     text.append(name, meta);
     title.append(badge, text);
     const actions = document.createElement('div');
@@ -896,71 +963,75 @@ function listFiles() {
     list.append(row);
   }
 }
+function renderApprovals(view, pending, signature) {
+  view.signature = signature;
+  view.requests.replaceChildren();
+  for (const req of pending) {
+    const row = document.createElement('div'), name = document.createElement('strong'), actions = document.createElement('div');
+    row.className = 'pair-request'; actions.className = 'pop-actions';
+    name.textContent = req.name + ' 请求配对';
+    for (const [label,allow] of [['拒绝',false],['允许配对',true]]) {
+      actions.append(button(label, async () => {
+        for (const b of actions.children) b.disabled = true;
+        try { await native('decide', {id:req.id, allow}); row.remove(); notify(allow ? '已允许配对' : '已拒绝配对'); }
+        catch(err) { report(err); view.signature = null; }
+      }, allow ? 'act primary' : 'act'));
+    }
+    row.append(name,actions); view.requests.append(row);
+  }
+}
+
+async function renderInvite(view) {
+  view.refreshAt = Date.now() + 5000;
+  try {
+    const qr = await native('invitation');
+    if (currentPair !== view || view.tab !== 'qr' || view.qrId === qr.id) return;
+    const tile = svg('svg', {viewBox:'0 0 ' + qr.size + ' ' + qr.size, class:'qr-tile', role:'img', 'aria-label':'白板连接二维码', 'shape-rendering':'crispEdges'});
+    tile.append(svg('path', {d:qr.path, fill:'#000'}));
+    const caption = paragraph('用欧拉老师移动端扫码'); caption.className = 'scan-caption';
+    view.content.replaceChildren(tile,caption);
+    view.qrId = qr.id;
+  } catch(err) {
+    if (currentPair === view && view.tab === 'qr') { view.qrId = ''; view.content.replaceChildren(paragraph(err.message)); }
+  }
+}
 async function showPair() {
   const body = showModal('课堂连接');
+  $('modal').classList.add('pair-layer');
+  const view = { tab:'qr', qrId:'', refreshAt:Infinity, signature:null, requests:document.createElement('div'), content:document.createElement('div') };
+  currentPair = view;
   try {
     const info = await native('connection');
-    if ($('modal').hidden || $('modal-title').textContent !== '课堂连接') return;
-    const dl = document.createElement('dl');
-    const line = (label, value) => {
-      const dt = document.createElement('dt'),
-        dd = document.createElement('dd');
-      dt.textContent = label;
-      dd.textContent = value;
-      dd.style.overflowWrap = 'anywhere';
-      dl.append(dt, dd);
-      return dd;
+    if (currentPair !== view) return;
+    const room = document.createElement('div'), roomName = document.createElement('span');
+    room.className = 'pair-room'; room.innerHTML = svgIcon('monitor'); roomName.textContent = info.name; room.append(roomName);
+    const tabs = document.createElement('div'); tabs.className = 'pair-tabs'; tabs.setAttribute('aria-label','连接方式');
+    view.requests.className = 'pair-requests';
+    const change = tab => {
+      view.tab = tab; view.qrId = '';
+      for (const b of tabs.children) b.setAttribute('aria-pressed',String(b.dataset.tab === tab));
+      view.content.replaceChildren();
+      if (tab === 'qr') { void renderInvite(view); return; }
+      const dl = document.createElement('dl');
+      const field = (label,value) => {
+        const dt=document.createElement('dt'),dd=document.createElement('dd');
+        dt.textContent=label; dd.textContent=value; dl.append(dt,dd); return dd;
+      };
+      field('局域网地址',info.addresses.join(' / ') || '请连接教室局域网');
+      field('证书指纹',info.fingerprint);
+      const code = field('配对短码',''); code.className='pair-code';
+      const issue = button('获取配对码', async () => {
+        try { const n=await native('code'); code.textContent=n.slice(0,3)+' '+n.slice(3); } catch(err) { report(err); }
+      },'act primary');
+      view.content.append(dl,paragraph('在欧拉老师 PC 点「发送到大屏」，核对屏名和指纹后输入六位短码。'),issue);
     };
-    line('大屏名称', info.name);
-    line('局域网地址', info.addresses.join(' / ') || '网络未连接');
-    line('证书指纹', info.fingerprint);
-    const code = line('配对短码', '');
-    code.className = 'pair-code';
-    body.append(dl, paragraph('在欧拉老师 PC 点「发送到大屏」，核对屏名和指纹后输入六位短码。'));
-    const actions = document.createElement('div');
-    actions.className = 'pop-actions';
-    const issue = button(
-      '获取配对码',
-      async () => {
-        try {
-          const n = await native('code');
-          code.textContent = n.slice(0, 3) + ' ' + n.slice(3);
-        } catch (err) {
-          report(err);
-        }
-      },
-      'act primary'
-    );
-    issue.disabled = !info.fingerprint;
-    const pending = paragraph(''),
-      choices = document.createElement('div');
-    choices.className = 'pop-actions';
-    choices.hidden = true;
-    for (const [label, allow] of [
-      ['拒绝', false],
-      ['允许配对', true],
-    ]) {
-      choices.append(
-        button(
-          label,
-          () =>
-            native('decide', { allow })
-              .then(() => {
-                code.textContent = '';
-                choices.hidden = true;
-                notify(allow ? '已允许配对' : '已拒绝配对');
-              })
-              .catch(report),
-          allow ? 'act primary' : 'act'
-        )
-      );
+    for (const [tab,label] of [['qr','扫码连接'],['manual','手动配对']]) {
+      const b=button(label,()=>change(tab)); b.dataset.tab=tab; tabs.append(b);
     }
-    actions.append(issue);
-    body.append(actions, pending, choices);
-    currentPair = { pending, choices };
-    refreshClassroom();
+    body.append(room,tabs,view.content,view.requests);
+    change('qr'); void refreshClassroom();
   } catch (err) {
-    report(err);
+    if (currentPair === view) body.replaceChildren(paragraph(err.message));
   }
 }
 

@@ -47,7 +47,10 @@ fn bad_bytes_foreign_senders_and_conflicting_retries_do_not_publish_a_file() {
     inbox
         .upload("two", &other.transfer_id, Cursor::new(b"abc"))
         .unwrap();
-    assert_eq!(inbox.saved().unwrap().len(), 2);
+    drop(inbox);
+    let reopened = Inbox::open(dir.path(), "ops").unwrap();
+    let sources: std::collections::HashSet<_> = reopened.saved().unwrap().into_iter().map(|f|f.sender_id).collect();
+    assert_eq!(sources, ["one".to_owned(), "two".to_owned()].into_iter().collect());
 }
 
 #[test]

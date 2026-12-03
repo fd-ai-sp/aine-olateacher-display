@@ -86,7 +86,8 @@ def main():
                 shutil.copy2(file, target)
     for name in ["AUTHORS", "LICENSE"]:
         shutil.copy2(project / name, out)
-    shutil.copy2(project / "crates/rnote-ui/data/classroom/LUCIDE-LICENSE", share / "licenses")
+    for notice in ("LUCIDE-LICENSE", "QRCODEGEN-LICENSE"):
+        shutil.copy2(project / "crates/rnote-ui/data/classroom" / notice, share / "licenses")
     archive = out.with_name(out.name + ".zip")
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zipped:
         for file in sorted(out.rglob("*")):

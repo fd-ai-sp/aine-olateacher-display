@@ -80,13 +80,15 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .filter button[aria-pressed="true"] { background:white; color:var(--teal); box-shadow:0 1px 4px #20362c15; font-weight:650 }
 .item { padding:12px 0 13px; border-bottom:1px solid #e1e7dd }
 .item:first-child { padding-top:2px }
+.item:last-child { border-bottom:0 }
+.item:has(.item-actions > :only-child) { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px }
 .row-title { gap:10px }
 .file-icon { display:grid; place-items:center; width:42px; height:44px; flex:none; border-radius:10px; color:#24694c; background:#e5f1e6 }
 .file-icon.pdf { color:#a2543a; background:#f9e8dc }
 .file-icon.html { color:#4c6093; background:#e7ebf5 }
-.row-title strong { display:block; font-size:15px; line-height:21px; overflow-wrap:anywhere }
+.row-title strong { display:block; font-size:16px; line-height:21px; overflow-wrap:anywhere }
 .row-title small { display:block; font-size:12px; color:var(--muted); margin-top:4px }
-.item-actions { display:flex; gap:6px; justify-content:flex-end; margin-top:6px }
+.item-actions { display:flex; gap:6px; justify-content:flex-end; margin:0 }
 .act { min-height:48px; padding:0 14px; font-size:14px; font-weight:600; border-radius:9px; color:var(--teal) }
 .act.primary { color:white; background:var(--teal) }
 .act.primary:hover { background:#104b3d }
@@ -102,6 +104,34 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .dialog-card dl { display:grid; grid-template-columns:6em 1fr; gap:15px 8px; font-size:16px; margin:18px 0 10px }
 .dialog-card dt { color:var(--muted) } .dialog-card dd { margin:0; font-weight:650; overflow-wrap:anywhere }
 .dialog-card .pair-code { letter-spacing:.15em; font-variant-numeric:tabular-nums; color:var(--teal) }
+.resource-panel { width:var(--drawer) }
+:root { --drawer:clamp(354px,25.3vw,426px) }
+.source-heading,.source-toggle,.source-row,.source-status,.pair-room { display:flex;align-items:center }
+.source-heading { justify-content:space-between;gap:10px;margin:18px 0 7px;font-size:16px }
+.source-heading span,.source-detail { color:var(--muted);font-size:14px }
+.source-toggle { width:100%;justify-content:space-between;text-align:left;gap:8px;min-height:45px;padding:6px 13px;font-size:16px;font-weight:650;border:1px solid #94aea2;border-radius:10px }
+.source-toggle[aria-expanded="true"] .icon { transform:rotate(180deg) }
+.source-options { flex:none;padding:5px;margin-top:4px;max-height:min(35vh,310px);overflow:auto;background:var(--chrome);border:1px solid #d6dfd6;border-radius:13px;box-shadow:0 4px 14px #31473518 }
+.source-options:not([hidden]) + .filter { margin-top:16px }
+.source-row { width:100%;gap:12px;text-align:left;min-height:clamp(60px,3.94vw,66px);padding:5px 10px;border-radius:7px }
+.source-row[aria-pressed="true"] { background:#ebf4eb }
+.source-check { color:var(--teal);width:30px;flex:none }
+.source-name { flex:1;min-width:0 } .source-name strong,.source-name small { display:block;overflow-wrap:anywhere }
+.source-name strong { font-size:17px }
+.source-status { gap:7px;font-size:15px;white-space:nowrap }
+.source-status::before { content:"";width:8px;height:8px;border-radius:50%;background:#909991 }
+.source-status.online::before { background:#13845e;box-shadow:0 0 0 3px #16835d13 }
+.dialog-layer.pair-layer .dialog-card { width:min(462px,100%);padding:20px clamp(18px,4vw,36px) 24px;border-radius:20px;border:1px solid #94afa1;box-shadow:0 5px 17px #172c262a }
+.pair-layer .panel-title h2 { font-size:28px }
+.pair-room { justify-content:center;gap:15px;margin:26px 0;font-size:clamp(19px,2.2vw,26px);text-align:center;font-weight:700;overflow-wrap:anywhere }
+.pair-room .icon { flex:none;width:30px;height:30px }
+.pair-tabs { display:flex;border:1px solid #bdcfc2;border-radius:11px;overflow:hidden }
+.pair-tabs button { flex:1;min-height:46px;font-size:19px;font-weight:650 }
+.pair-tabs [aria-pressed="true"] { background:var(--teal);color:white;border-radius:9px }
+.qr-tile { display:block;background:white;width:min(292px,100%,42vh);height:auto;aspect-ratio:1;margin:22px auto 13px;border-radius:12px;box-shadow:0 3px 12px #293d2d19 }
+.dialog-card .scan-caption { margin:0;text-align:center;font-size:21px;color:var(--ink);font-weight:650 }
+.pair-requests:empty { display:none } .pair-request { margin-top:12px;padding:9px 0 0;border-top:1px solid var(--line) }
+.pair-request strong { display:block;overflow-wrap:anywhere } .pair-request .pop-actions { justify-content:flex-end }
 .preview-thumb { width:100%; margin:12px 0 4px; background:#f3f4ea; border:1px solid var(--line); border-radius:10px }
 .toast { position:absolute; z-index:12; bottom:102px; left:50%; transform:translateX(-50%); padding:11px 20px; border-radius:20px; background:#263f32; color:white; font-size:14px; box-shadow:0 3px 15px #21352b22; pointer-events:none }
 @media(max-width:1180px){.foot{padding-inline:10px}.tool{min-width:51px}.tool.geo{min-width:106px}.tool-divider{margin-inline:2px}.header{padding:0 18px}.top-actions{gap:4px}}
@@ -198,6 +228,9 @@ button:not(:disabled):hover { background-color:#edf3ec }
   </section>
   <aside id="drawer" class="panel resource-panel" aria-label="收到的资料" hidden>
     <div class="panel-title"><h2>收到的资料</h2><button class="icon-btn" id="drawer-close" aria-label="收起资料库"><i data-icon="x"></i></button></div>
+    <div class="source-heading"><strong>当前用户</strong><span id="peer-count">0 台 PC 已连接</span></div>
+    <button id="source-toggle" class="source-toggle" aria-expanded="false" aria-controls="source-options"><span>暂无连接用户</span><i data-icon="menu"></i></button>
+    <div id="source-options" class="source-options" role="group" aria-label="选择资料来源" hidden></div>
     <div class="filter" aria-label="资料类型">
       <button data-filter="all" aria-pressed="true">全部</button><button data-filter="image" aria-pressed="false">图片</button><button data-filter="doc" aria-pressed="false">文档</button>
     </div>
