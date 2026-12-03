@@ -512,6 +512,20 @@ pub fn save(
     lessons: &[Option<String>],
     image: &impl Fn(&str) -> Result<Vec<u8>>,
 ) -> Result<()> {
+    let bytes = encode(scene, lessons, image)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("保存目录不存在")?)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
+/// Local files and cloud copies carry the same editable pages and embedded images.
+pub fn encode(
+    scene: &Value,
+    lessons: &[Option<String>],
+    image: &impl Fn(&str) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let doc: Scene = serde_json::from_value(scene.clone())?;
     ensure!(
         doc.page < doc.pages.len() && lessons.len() == doc.pages.len(),
@@ -554,15 +568,10 @@ pub fn save(
         .as_object_mut()
         .context("白板快照无效")?
         .insert(SCENE_KEY, ijson::to_value((scene, bitmaps))?);
-    let bytes = RnoteFile {
+    RnoteFile {
         engine_snapshot: snapshot,
     }
-    .save_as_bytes("随堂板书.rnote")?;
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("保存目录不存在")?)?;
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    .save_as_bytes("随堂板书.rnote")
 }
 
 // A native shape cannot contain arbitrary holes. Preserve the clipped vector and keep the

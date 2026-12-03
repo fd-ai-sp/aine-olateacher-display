@@ -92,7 +92,8 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .item-actions { display:flex; gap:6px; justify-content:flex-end; margin:0 }
 .act { min-height:48px; padding:0 14px; font-size:14px; font-weight:600; border-radius:9px; color:var(--teal) }
 .act.primary { color:white; background:var(--teal) }
-.act.primary:hover { background:#104b3d }
+.act.primary:not(:disabled):hover { background:#104b3d }
+.act:disabled,.act.primary:disabled { color:#66756b; background:#e9eee9; cursor:default }
 .mini-pop { position:absolute; z-index:9; left:50%; transform:translateX(-50%); bottom:96px; border-radius:15px; padding:12px 16px; max-width:calc(100% - 20px) }
 .tool-popup { transform:none; padding:6px }
 .tool-popup::after { content:""; position:absolute; bottom:-5px; left:var(--tip-x); width:8px; height:8px; background:var(--chrome); border:solid #cfd9cc; border-width:0 1px 1px 0; transform:translateX(-50%) rotate(45deg); pointer-events:none }
@@ -116,6 +117,9 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .cloud-form label { display:grid;gap:5px;font-size:15px;font-weight:650 }
 .cloud-form input,.cloud-form select { border:1px solid var(--line);background:white;color:var(--ink);border-radius:9px;min-height:45px;padding:8px 11px;font:inherit }
 .cloud-form button { width:100% } .cloud-error { color:#963d28!important;overflow-wrap:anywhere }
+.cloud-board-location { margin:0; overflow-wrap:anywhere }
+.cloud-board-folders { max-height:min(36vh,300px); overflow:auto; margin:6px 0 14px }
+.cloud-board-folders .cloud-folder { padding:0 10px; border-bottom:1px solid var(--line) }
 .account-card { margin:24px 0 16px;padding:18px;background:#ebf4ed;border-radius:12px }
 .account-card strong { display:block;font-size:24px } .account-card p { margin:4px 0 0 }
 .cloud-folder { display:flex;align-items:center;gap:10px;text-align:left;width:100%;min-height:49px;color:var(--ink);font:inherit;font-weight:650 }

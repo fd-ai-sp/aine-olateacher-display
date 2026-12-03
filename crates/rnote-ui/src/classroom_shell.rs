@@ -219,6 +219,20 @@ impl Host {
             }
             "cloudRead" => self.cloud_file(args, false),
             "cloudInsert" => self.cloud_file(args, true),
+            "cloudSaveBoard" => {
+                let binding = args["binding"].as_str().context("请先在课堂连接登录")?;
+                ensure!(
+                    self.cloud.call("cloudStatus", &Value::Null)?["binding"] == binding,
+                    "请先在课堂连接登录"
+                );
+                let name = args["name"].as_str().context("请输入文件名")?;
+                let lessons: Vec<Option<String>> = serde_json::from_value(args["lessons"].clone())?;
+                let bytes = classroom_document::encode(&args["scene"], &lessons, &|id| {
+                    self.image(id).map(|(_, bytes)| bytes)
+                })?;
+                self.cloud
+                    .save_board(binding, name, args["parentId"].as_str(), &bytes)
+            }
             "cloudOpenLogin" => {
                 let url = self.cloud.call("cloudLoginUrl", args)?;
                 open::that(url.as_str().context("授权页已失效")?)?;

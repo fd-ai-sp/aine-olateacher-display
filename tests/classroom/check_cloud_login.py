@@ -1,6 +1,7 @@
 """Exercise the Windows board through WebView2 against a disposable cloud account service."""
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ USERS = {"chen": ("1900000000000000001", "陈老师"), "li": ("19000000000000000
 FOLDER = "1900000000000000011"
 FILE = "1900000000000000012"
 IMAGE = "1900000000000000013"
+WHITEBOARDS = "1900000000000000014"
 from io import BytesIO
 from PIL import Image
 
@@ -54,13 +56,41 @@ class Cloud(BaseHTTPRequestHandler):
                     b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + raw)
                 part, = message.iter_parts()
                 assert part.get_param("name", header="content-disposition") == "file"
+                if part.get_filename().endswith(".rnote"):
+                    if self.server.fail_next_whiteboard:
+                        self.server.fail_next_whiteboard = False
+                        return self.reply({}, 500)
+                    data = part.get_payload(decode=True)
+                    saved = json.loads(gzip.decompress(data))
+                    scene, _assets = saved["data"]["engine_snapshot"]["olaClassroomV1"]
+                    assert len(scene["pages"]) == 2 and scene["pages"][0]["lesson"]
+                    assert scene["pages"][0]["items"], "visible teacher ink must be included in the copy"
+                    id = str(1900000000000000015 + len(self.server.whiteboard_files))
+                    url = "/api/resource/uploads/files/whiteboards/" + id + ".rnote"
+                    self.server.whiteboard_files[url] = (id, data)
+                    return self.reply({"code":200, "data":{"url":url}})
                 self.server.pc_bytes = part.get_payload(decode=True)
                 return self.reply({"code":200, "data":{"url":"/api/resource/uploads/files/202612/"+IMAGE+".png"}})
             if self.path == RESOURCE + "/cloud-drive/nodes":
                 node = json.loads(raw)
+                if node["fileUrl"] in self.server.whiteboard_files:
+                    id, data = self.server.whiteboard_files[node["fileUrl"]]
+                    if node["useDefaultWhiteboardFolder"]:
+                        assert node["parentId"] == ""
+                        node["parentId"] = WHITEBOARDS
+                    record = {**node, "id":id, "ownerId":USERS["chen"][0], "tenantId":TENANT,
+                              "fileSize":len(data), "mimeType":"application/octet-stream"}
+                    self.server.whiteboard_nodes.append(record)
+                    return self.reply({"code":200, "data":record})
                 assert node["parentId"] == FOLDER and node["fileSize"] == len(self.server.pc_bytes)
                 self.server.pc_image = {**node,"id":IMAGE,"ownerId":USERS["chen"][0],"tenantId":TENANT,"updatedAt":"2026-12-03T09:00:00Z"}
                 return self.reply({"code":200,"data":self.server.pc_image})
+            if self.path == RESOURCE + "/cloud-drive/downloads":
+                ids = json.loads(raw)["nodeIds"]
+                return self.reply({"code":200, "data":[
+                    {"id": n["id"], "name": n["name"], "url": n["fileUrl"], "mimeType": n["mimeType"]}
+                    for n in self.server.whiteboard_nodes if n["id"] in ids
+                ]})
             return self.reply({}, 404)
         body=json.loads(raw or b"{}")
         attempts=self.server.attempts
@@ -104,11 +134,25 @@ class Cloud(BaseHTTPRequestHandler):
         if self.server.pc_image is not None:
             img = self.server.pc_image if account == "chen" else None
         if path.path==RESOURCE+"/cloud-drive/nodes":
-            items=([doc, img] if img else [doc]) if parse_qs(path.query).get("parentId")==[FOLDER] else [node(FOLDER,"备课资料","folder")]
+            parent = parse_qs(path.query).get("parentId", [""])[0]
+            items = ([doc, img] if img else [doc]) if parent == FOLDER else []
+            if parent == "":
+                items.append(node(FOLDER, "备课资料", "folder"))
+                if account == "chen" and any(n["parentId"] == WHITEBOARDS for n in self.server.whiteboard_nodes):
+                    items.append(node(WHITEBOARDS, "我的白板", "folder"))
+            if account == "chen":
+                items.extend(n for n in self.server.whiteboard_nodes if n["parentId"] == parent)
             self.reply({"success":True,"data":items})
         elif path.path==RESOURCE+"/cloud-drive/nodes/"+FILE:self.reply({"success":True,"data":doc})
         elif img and path.path==RESOURCE+"/cloud-drive/nodes/"+IMAGE:self.reply({"success":True,"data":img})
         elif img and path.path.endswith("/"+IMAGE+".png"): self.reply(self.server.pc_bytes if self.server.pc_image else PNG)
+        elif account == "chen" and path.path.startswith(RESOURCE+"/uploads/files/whiteboards/"):
+            url = path.path.replace(RESOURCE+"/uploads", "/api/resource/uploads", 1)
+            self.reply(self.server.whiteboard_files[url][1])
+        elif account == "chen" and (whiteboard := next(
+            (n for n in self.server.whiteboard_nodes if path.path == RESOURCE+"/cloud-drive/nodes/"+n["id"]), None
+        )):
+            self.reply({"success":True, "data":whiteboard})
         else:self.reply({},404)
 
 def decode_qr(page):
@@ -136,8 +180,42 @@ def check_official_login(page):
     assert page.locator("#drawer select,#source-toggle").count() == 0
 
 
-def check(page, origin, shots):
+def save_button(page):
+    return page.get_by_role("button", name="另存到云盘", exact=True)
+
+
+def save_whiteboard(page, name, folder=None, retry=False):
+    page.get_by_role("button", name="板书文件", exact=True).click()
+    expect(save_button(page)).to_be_enabled()
+    save_button(page).click()
+    dialog = page.get_by_role("dialog", name="另存到云盘")
+    dialog.get_by_label("文件名").fill(name)
+    expect(dialog.get_by_text("我的云盘 / 我的白板", exact=True)).to_be_visible()
+    if folder:
+        dialog.get_by_role("button", name="选择位置", exact=True).click()
+        dialog.get_by_role("button", name=folder, exact=True).click()
+        expect(dialog.get_by_text(f"我的云盘 / {folder}", exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="选择此位置", exact=True).click()
+    save = dialog.get_by_role("button", name="保存", exact=True)
+    save.click()
+    if retry:
+        expect(dialog.get_by_role("alert")).to_contain_text("云端请求失败")
+        expect(save).to_be_enabled()
+        save.click()
+    expect(dialog).to_be_hidden(timeout=15000)
+
+
+def check(page, origin, shots, server):
     expect(page.get_by_role("button",name="课堂连接",exact=True)).to_be_visible()
+    page.get_by_role("button", name="板书文件", exact=True).click()
+    expect(save_button(page)).to_be_disabled(timeout=3000)
+    expect(page.get_by_role("button", name="保存板书", exact=True)).to_be_enabled()
+    page.locator("#modal-close").click()
+    page.mouse.move(360, 480)
+    page.mouse.down()
+    page.mouse.move(470, 510, steps=6)
+    page.mouse.up()
+    expect(page.locator("#undo")).to_be_enabled()
     page.locator("#pair").click()
     expect(page.get_by_role("heading",name="课堂连接")).to_be_visible()
     expect(page.get_by_role("button",name="用户名登录",exact=True)).to_be_visible(timeout=3500)
@@ -150,8 +228,17 @@ def check(page, origin, shots):
     with urllib.request.urlopen(url,timeout=5) as response: assert response.status==200
     expect(page.locator("#drawer")).to_be_visible(timeout=12000)
     assert page.locator("#drawer select,#source-toggle,#source-options").count()==0
+    server.fail_next_whiteboard = True
+    save_whiteboard(page, "默认位置板书", retry=True)
+    page.get_by_role("button", name="我的白板", exact=True).click()
+    expect(page.locator("#file-list")).to_contain_text("默认位置板书.rnote")
+    page.locator("#cloud-up").click()
+    save_whiteboard(page, "再次保存板书")
+    expect(page.get_by_role("button", name="我的白板", exact=True)).to_have_count(1)
+    save_whiteboard(page, "指定位置板书", folder="备课资料")
     page.get_by_role("button",name="备课资料",exact=True).click()
     expect(page.locator("#file-list")).to_contain_text("陈老师的学习单")
+    expect(page.locator("#file-list")).to_contain_text("指定位置板书.rnote")
     if shots:page.screenshot(path=shots/"classroom-cloud-drive.png")
     page.locator("#file-list article").filter(has_text="陈老师的学习单").get_by_role("button",name="打开").click()
     expect(page.frame_locator("#modal iframe[sandbox]").locator("p")).to_have_text("陈老师的备课正文",timeout=4000)
@@ -166,6 +253,11 @@ def check(page, origin, shots):
     expect(page.locator("#modal")).to_contain_text("陈老师")
     page.get_by_role("button",name="退出登录",exact=True).click()
     expect(page.get_by_role("button",name="用户名登录",exact=True)).to_be_visible()
+    page.locator("#modal-close").click()
+    page.get_by_role("button", name="板书文件", exact=True).click()
+    expect(save_button(page)).to_be_disabled()
+    page.locator("#modal-close").click()
+    page.locator("#pair").click()
     page.get_by_role("button",name="用户名登录",exact=True).click()
     page.get_by_label("用户名",exact=True).fill("li")
     page.get_by_label("密码",exact=True).fill("wrong")
@@ -177,9 +269,11 @@ def check(page, origin, shots):
     if shots:page.screenshot(path=shots/"classroom-username.png")
     page.get_by_role("button",name="登录",exact=True).click()
     expect(page.locator("#modal")).to_be_hidden(timeout=12000)
+    expect(page.get_by_role("button", name="我的白板", exact=True)).to_have_count(0)
     page.get_by_role("button",name="备课资料",exact=True).click()
     expect(page.locator("#file-list")).to_contain_text("李老师的学习单")
     expect(page.locator("#file-list")).not_to_contain_text("陈老师")
+    expect(page.locator("#file-list")).not_to_contain_text("指定位置板书.rnote")
     expect(page.locator("#drawer")).not_to_contain_text("李老师的备课正文")
     page.locator("#pair").click()
     expect(page.locator("#modal")).to_contain_text("李老师")
@@ -195,6 +289,9 @@ def main():
     parser.add_argument("--pc-root",type=Path,help="Upload the fixture with the teacher PC’s actual cloud handlers before starting the board")
     args=parser.parse_args()
     server=ThreadingHTTPServer(("127.0.0.1",0),Cloud);server.attempts={};server.pc_image=None;server.pc_bytes=None
+    server.whiteboard_files = {}
+    server.whiteboard_nodes = []
+    server.fail_next_whiteboard = False
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin="http://127.0.0.1:"+str(server.server_port)
     if args.pc_root:
@@ -221,8 +318,16 @@ def main():
                 check_official_login(page)
                 print("Packaged WebView2 issued an official QR, the live authorization page opened, and both login choices passed.")
             else:
-                check(page,origin,args.screenshots)
-                print("Both classroom login methods, scoped cloud files, logout and teacher switching passed.")
+                check(page,origin,args.screenshots,server)
+                if args.pc_root:
+                    saved = server.whiteboard_nodes[0]
+                    _, data = server.whiteboard_files[saved["fileUrl"]]
+                    subprocess.run([
+                        "node", "--experimental-strip-types", str(Path(__file__).with_name("upload_drive_fixture.mjs")),
+                        args.pc_root.resolve().as_uri() + "/", origin, saved["id"],
+                        hashlib.sha256(data).hexdigest(), "download",
+                    ], check=True, timeout=20)
+                print("Login gating, editable cloud copies, default and chosen folders, retry and account isolation passed.")
     finally:
         proc.terminate();proc.wait(timeout=10);server.shutdown();server.server_close()
 

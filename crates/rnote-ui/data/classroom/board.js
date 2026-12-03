@@ -1651,6 +1651,9 @@ function loadDocument(data) {
   setTool('select');
   render();
 }
+function boardDocumentArgs() {
+  return { scene: JSON.parse(snapshot()), lessons: model.pages.map(lessonLayer) };
+}
 function fileMenu() {
   const body = showModal('板书文件');
   body.append(paragraph('板书保存在这台大屏，可重新打开继续编辑。'));
@@ -1661,7 +1664,7 @@ function fileMenu() {
       '保存板书',
       async () => {
         try {
-          await native('save', { scene: JSON.parse(snapshot()), lessons: model.pages.map(lessonLayer) });
+          await native('save', boardDocumentArgs());
           closeModal();
           notify('已保存随堂板书.rnote');
         } catch (err) {
@@ -1670,6 +1673,7 @@ function fileMenu() {
       },
       'act primary'
     ),
+    cloudBoardSaveAction(),
     button('重开已保存板书', async () => {
       try {
         const doc = await native('open');

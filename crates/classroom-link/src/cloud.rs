@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    io::Read,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -15,6 +16,7 @@ const LOGIN: &str = "/api/coordination/v1/login";
 const RESOURCE: &str = "/api/v1/cloud/resource/api/v1";
 const METADATA_LIMIT: u64 = 8 << 20;
 const FILE_LIMIT: u64 = 128 << 20;
+const WHITEBOARD_FILE_LIMIT: usize = 64 << 20;
 pub const PUBLIC_ORIGIN: &str = "https://olateacher.amdox.com.cn";
 
 #[derive(Clone)]
@@ -134,6 +136,15 @@ impl CloudDrive {
             }
             request.call()
         };
+        self.response_bytes(response, token, limit)
+    }
+
+    fn response_bytes(
+        &self,
+        response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        token: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
         let mut res =
             response.map_err(|_| anyhow::anyhow!("无法连接欧拉云端，请检查网络后重试"))?;
         let status = res.status().as_u16();
@@ -163,7 +174,11 @@ impl CloudDrive {
 
     fn json(&self, path: &str, data: Option<&Value>, token: Option<&str>) -> Result<Value> {
         let raw = self.fetch(path, data, token, METADATA_LIMIT)?;
-        let mut v: Value = serde_json::from_slice(&raw).context("云端响应格式无效")?;
+        Self::json_payload(&raw)
+    }
+
+    fn json_payload(raw: &[u8]) -> Result<Value> {
+        let mut v: Value = serde_json::from_slice(raw).context("云端响应格式无效")?;
         ensure!(
             v["success"] != false
                 && v["error"].is_null()
@@ -335,6 +350,80 @@ impl CloudDrive {
         Ok(Value::Array(rows))
     }
 
+    /// Publish the private upload only after the current teacher's session and destination are checked.
+    pub fn save_board(
+        &self,
+        binding: &str,
+        name: &str,
+        parent: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<Value> {
+        let session = self.session(Some(binding))?;
+        let name = name.trim();
+        ensure!(
+            name.chars().count() <= 200
+                && name.to_ascii_lowercase().ends_with(".rnote")
+                && name.len() > ".rnote".len()
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)),
+            "请输入有效的白板文件名"
+        );
+        ensure!(
+            parent.is_none_or(|id| id.is_empty() || node_id(id)),
+            "文件夹无效"
+        );
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= WHITEBOARD_FILE_LIMIT,
+            "白板文件不能超过 64 MiB"
+        );
+
+        let boundary = Uuid::new_v4().simple().to_string();
+        let header = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"board.rnote\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        let trailer = format!("\r\n--{boundary}--\r\n");
+        let length = header.len() + bytes.len() + trailer.len();
+        let mut body = header.as_bytes().chain(bytes).chain(trailer.as_bytes());
+        let response = self
+            .http
+            .post(self.origin.join(&format!("{RESOURCE}/uploads"))?.as_str())
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header("Content-Length", length.to_string())
+            .header("Origin", self.origin.origin().ascii_serialization())
+            .header("Blade-Requested-With", "BladeHttpRequest")
+            .header("Authorization", format!("Bearer {}", session.token))
+            .send(ureq::SendBody::from_reader(&mut body));
+        let data = Self::json_payload(&self.response_bytes(
+            response,
+            Some(&session.token),
+            METADATA_LIMIT,
+        )?)?;
+        let url = field(&data, "url")?;
+        ensure!(
+            upload_path(url)?.starts_with("whiteboards/"),
+            "云端白板文件地址无效"
+        );
+        self.session(Some(binding))?;
+        let node = self.json(
+            &format!("{RESOURCE}/cloud-drive/nodes"),
+            Some(&json!({
+                "name": name,
+                "nodeType": "file",
+                "fileUrl": url,
+                "parentId": parent.unwrap_or_default(),
+                "useDefaultWhiteboardFolder": parent.is_none()
+            })),
+            Some(&session.token),
+        )?;
+        let board = self.node(&node, &session)?;
+        self.session(Some(binding))?;
+        Ok(board)
+    }
+
     /// Fetch metadata again before the bytes. Legacy PC uploads use the resource service's dated static route.
     pub fn read(&self, id: &str, binding: &str) -> Result<DriveFile> {
         ensure!(node_id(id), "云盘文件编号无效");
@@ -468,11 +557,11 @@ fn upload_path(value: &str) -> Result<&str> {
         .strip_prefix("/api/resource/uploads/files/")
         .or_else(|| value.strip_prefix("/api/v1/uploads/files/"))
         .context("不支持的云盘文件地址")?;
-    let (month, file) = tail.split_once('/').context("云盘文件地址无效")?;
+    let (folder, file) = tail.split_once('/').context("云盘文件地址无效")?;
     let (id, ext) = file.rsplit_once('.').context("云盘文件地址无效")?;
     ensure!(
-        month.len() == 6
-            && month.bytes().all(|c| c.is_ascii_digit())
+        ((folder.len() == 6 && folder.bytes().all(|c| c.is_ascii_digit()))
+            || (folder == "whiteboards" && ext == "rnote"))
             && node_id(id)
             && !ext.is_empty()
             && ext.bytes().all(|c| c.is_ascii_alphanumeric()),

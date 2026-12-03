@@ -8,6 +8,7 @@ let driveItems = [],
   driveRevision = 0,
   driveMessage = '',
   filter = 'all';
+let savingBoardBinding = null;
 
 function cancelClassroomLogin() {
   const view = currentLogin;
@@ -33,6 +34,8 @@ function applyClassroomAccount(account) {
   classroomAccount = account;
   $('pair').querySelector('.lamp').style.background = account ? '' : '#949e96';
   $('pair').title = account ? '课堂连接 · 已登录' : '课堂连接';
+  const save = $('save-board-cloud');
+  if (save) updateCloudBoardSaveAction(save);
   listFiles();
 }
 async function checkClassroomAccount() {
@@ -72,6 +75,7 @@ async function refreshDrive() {
 function fileKind(file) {
   if (file.nodeType === 'folder') return 'folder';
   if (file.nodeType === 'doc') return 'text';
+  if (/\.rnote$/i.test(file.name)) return 'board';
   if (file.mime?.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) return 'image';
   return /\.html?$/i.test(file.name) ? 'html' : 'doc';
 }
@@ -124,7 +128,7 @@ function listFiles() {
     badge.className =
       'file-icon ' + (kind === 'image' || kind === 'folder' ? kind : kind === 'html' ? 'html' : 'pdf');
     badge.innerHTML = svgIcon(
-      kind === 'folder' ? 'folder' : kind === 'image' ? 'image' : kind === 'html' ? 'html' : 'pdf',
+      kind === 'folder' ? 'folder' : kind === 'image' ? 'image' : kind === 'html' ? 'html' : kind === 'board' ? 'monitor' : 'pdf',
     );
     if (kind === 'folder') {
       badge.setAttribute('aria-hidden', 'true');
@@ -151,13 +155,158 @@ function listFiles() {
       title.append(badge, info);
       const actions = document.createElement('div');
       actions.className = 'item-actions';
-      actions.append(button('打开', () => void openCloudFile(f)));
+      if (kind !== 'board') actions.append(button('打开', () => void openCloudFile(f)));
       if (kind === 'image') actions.append(button('插入白板', () => void insertCloudImage(f), 'act primary'));
       else actions.append(button('另存为', () => void saveCloudFile(f)));
       row.append(title, actions);
     }
     list.append(row);
   }
+}
+
+function updateCloudBoardSaveAction(action) {
+  action.disabled = !classroomAccount || savingBoardBinding === classroomAccount.binding;
+  action.title = classroomAccount ? '' : '请先在课堂连接登录';
+}
+function cloudBoardSaveAction() {
+  const action = button('另存到云盘', showSaveBoard);
+  action.id = 'save-board-cloud';
+  updateCloudBoardSaveAction(action);
+  return action;
+}
+function drivePathLabel(folders) {
+  return ['我的云盘', ...folders.map((folder) => folder.name)].join(' / ');
+}
+
+// Folder selection keeps its own path so browsing here leaves the resource drawer in place.
+function showBoardFolderPicker(binding, folders, done) {
+  let path = folders;
+  let revision = 0;
+  const picker = document.createElement('section');
+  const location = paragraph('');
+  const contents = document.createElement('div');
+  contents.className = 'cloud-board-folders';
+  const up = button('上一级', () => {
+    path = path.slice(0, -1);
+    void refresh();
+  });
+  const choose = button('选择此位置', () => done(path), 'act primary');
+  const actions = document.createElement('div');
+  actions.className = 'pop-actions';
+  actions.append(choose, button('取消选择', () => done(null)));
+  picker.append(location, up, contents, actions);
+
+  async function refresh() {
+    const request = ++revision;
+    location.textContent = drivePathLabel(path);
+    up.hidden = path.length === 0;
+    choose.disabled = true;
+    const status = paragraph('正在读取文件夹…');
+    contents.replaceChildren(status);
+    try {
+      const files = await native('cloudList', { binding, parentId: path.at(-1)?.id ?? '' });
+      if (request !== revision || !picker.isConnected || binding !== classroomAccount?.binding) return;
+      const entries = files.filter((file) => file.nodeType === 'folder');
+      contents.replaceChildren(...entries.map((folder) =>
+        button(folder.name, () => {
+          path = [...path, folder];
+          void refresh();
+        }, 'cloud-folder'),
+      ));
+      if (!entries.length) contents.append(paragraph('此处没有子文件夹'));
+      choose.disabled = false;
+    } catch (err) {
+      if (request !== revision || !picker.isConnected) return;
+      status.textContent = err.message;
+      contents.append(button('重试', () => void refresh()));
+      void checkClassroomAccount();
+    }
+  }
+  return { picker, refresh };
+}
+
+function showSaveBoard() {
+  const binding = classroomAccount?.binding;
+  if (!binding || savingBoardBinding === binding) return;
+  const body = showModal('另存到云盘');
+  const form = document.createElement('form');
+  form.className = 'cloud-form';
+  const [label, input] = fieldInput('文件名', 'text', 'off');
+  const timestamp = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/[/:]/g, '-');
+  input.value = '随堂板书 ' + timestamp + '.rnote';
+  input.maxLength = 200;
+  let destination = null;
+  const location = paragraph('我的云盘 / 我的白板');
+  location.className = 'cloud-board-location';
+  const navigate = button('选择位置', () => {
+    const { picker, refresh } = showBoardFolderPicker(binding, destination ?? [], (path) => {
+      if (path) destination = path;
+      location.textContent = destination ? drivePathLabel(destination) : '我的云盘 / 我的白板';
+      useDefault.hidden = !destination;
+      picker.remove();
+      form.hidden = false;
+      navigate.focus();
+    });
+    form.hidden = true;
+    body.append(picker);
+    void refresh();
+  });
+  navigate.type = 'button';
+  const useDefault = button('使用默认位置', () => {
+    destination = null;
+    location.textContent = '我的云盘 / 我的白板';
+    useDefault.hidden = true;
+    navigate.focus();
+  });
+  useDefault.type = 'button';
+  useDefault.hidden = true;
+  const error = paragraph('');
+  error.setAttribute('role', 'alert');
+  error.className = 'cloud-error';
+  error.hidden = true;
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.textContent = '保存';
+  save.className = 'act primary';
+  form.append(label, location, navigate, useDefault, error, save);
+  body.append(form);
+  input.focus();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (binding !== classroomAccount?.binding || savingBoardBinding === binding) return;
+    const typed = input.value.trim();
+    if (!typed) {
+      error.textContent = '请输入文件名';
+      error.hidden = false;
+      return;
+    }
+    const name = /\.rnote$/i.test(typed) ? typed : typed + '.rnote';
+    savingBoardBinding = binding;
+    error.hidden = true;
+    save.disabled = navigate.disabled = useDefault.disabled = true;
+    save.textContent = '正在保存…';
+    try {
+      await native('cloudSaveBoard', {
+        ...boardDocumentArgs(), binding, name,
+        parentId: destination ? destination.at(-1)?.id ?? '' : null,
+      });
+      if (binding !== classroomAccount?.binding) return;
+      if (form.isConnected) closeModal();
+      notify('板书已另存到云盘');
+      if (!$('drawer').hidden) void refreshDrive();
+    } catch (err) {
+      if (binding !== classroomAccount?.binding) return;
+      error.textContent = err.message;
+      error.hidden = false;
+      void checkClassroomAccount();
+    } finally {
+      if (savingBoardBinding === binding) savingBoardBinding = null;
+      const action = $('save-board-cloud');
+      if (action) updateCloudBoardSaveAction(action);
+      save.disabled = navigate.disabled = useDefault.disabled = false;
+      save.textContent = '保存';
+    }
+  };
 }
 async function saveCloudFile(f) {
   try {
