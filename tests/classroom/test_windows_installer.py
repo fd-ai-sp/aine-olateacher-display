@@ -19,6 +19,19 @@ class CurrentUserSetup(unittest.TestCase):
         self.assertNotIn("PrivilegesRequiredOverridesAllowed", self.setup)
         self.assertEqual(self.setup["DefaultDirName"], r"{localappdata}\Programs\OlaWhiteboard")
 
+    def test_setup_includes_the_whole_private_browser_under_its_app_directory(self):
+        entries = self.script.split("[Files]", 1)[1].split("[Registry]", 1)[0].splitlines()
+        browser = [line for line in entries if line.startswith('Source: "{#FixedRuntime}\\')]
+        self.assertEqual(len(browser), 1, "The installer must carry an offline WebView2 runtime")
+        self.assertIn(r'Source: "{#FixedRuntime}\*"', browser[0])
+        self.assertIn(r'DestDir: "{app}\bin\WebView2"', browser[0])
+        self.assertIn("recursesubdirs", browser[0])
+
+    def test_the_portable_exe_only_embeds_the_whiteboard_tree(self):
+        portable = (self.project / "build-aux/classroom_portable.nsi").read_text(encoding="utf-8-sig")
+        inputs = re.findall(r'(?mi)^\s*File\s+/r\s+"([^"]+)"', portable)
+        self.assertEqual(inputs, [r"${ClassroomPayload}\*"])
+
     def test_installer_and_uninstaller_ship_one_complete_simplified_chinese_interface(self):
         root = self.project / "build-aux" / "installer"
         languages = self.script.split("[Languages]", 1)[1].split("[Messages]", 1)[0]

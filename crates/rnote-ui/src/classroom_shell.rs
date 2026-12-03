@@ -552,8 +552,20 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
 }
 
 pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
+    let mut application_id = String::from("cn.olateacher.Whiteboard");
+    // Only copies sharing the same board directory should activate one another's window.
+    if std::env::var_os("XDG_DATA_HOME").is_some() {
+        let data_home = glib::user_data_dir();
+        let path = data_home.canonicalize().unwrap_or(data_home);
+        let digest = glib::compute_checksum_for_data(
+            glib::ChecksumType::Sha256,
+            path.as_os_str().as_encoded_bytes(),
+        )
+        .expect("GLib supports SHA-256");
+        application_id.push_str(&format!(".p{digest}"));
+    }
     let app = Application::builder()
-        .application_id("cn.olateacher.Whiteboard")
+        .application_id(application_id)
         .build();
     if doc.is_some() {
         app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);

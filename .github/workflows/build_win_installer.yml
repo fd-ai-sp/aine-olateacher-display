@@ -1,6 +1,6 @@
 ---
 
-name: Build Windows Installer
+name: Build Windows packages
 
 "on":
   release:
@@ -70,6 +70,49 @@ jobs:
       - name: Build
         run: just ci=true build
 
+      - name: Assemble the portable classroom
+        run: |
+          python build-aux/portable_classroom.py --binary _mesonbuild/target/release/rnote.exe \
+            --meson-build _mesonbuild --ucrt-prefix "$(cygpath -aw "$MINGW_PREFIX")" \
+            --output _mesonbuild/OlaWhiteboard-Windows-x64
+
+      - name: Build the single-file portable EXE
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
+          if (!(Test-Path -LiteralPath $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed.' }
+          }
+          $payload = (Resolve-Path '_mesonbuild/OlaWhiteboard-Windows-x64').Path
+          & $nsis /INPUTCHARSET UTF8 "/DClassroomPayload=$payload" build-aux/classroom_portable.nsi
+
+      - name: Upload portable EXE (workflow artifact)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ola-whiteboard-portable-x64
+          path: _mesonbuild/OlaWhiteboard-Portable-x64.exe
+          if-no-files-found: error
+
+      - name: Prepare the offline x64 WebView2 runtime
+        shell: pwsh
+        run: |
+          $runtimeName = 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64'
+          $cab = Join-Path $env:RUNNER_TEMP "$runtimeName.cab"
+          $runtimeRoot = Join-Path $env:RUNNER_TEMP 'whiteboard-webview2'
+          $uri = "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/4fe269a2-de5a-488b-b6a0-9d9a42d641b8/$runtimeName.cab"
+          Invoke-WebRequest -Uri $uri -OutFile $cab
+          if ((Get-FileHash $cab).Hash -ne 'A7D41BC8B51F5594130113C8E218742A2762FBC74C4EE4C2A4E59B9EC172AFF5') {
+            throw 'The WebView2 CAB did not match its pinned SHA-256.'
+          }
+          New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
+          & "$env:SystemRoot/System32/expand.exe" $cab '-F:*' $runtimeRoot | Out-Null
+          $runtime = Join-Path $runtimeRoot $runtimeName
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$runtime/msedgewebview2.exe")) {
+            throw 'Could not expand the fixed WebView2 runtime.'
+          }
+          "OLA_WEBVIEW2_FIXED_RUNTIME=$runtime" >> $env:GITHUB_ENV
+
       - name: Build installer
         run: just ci=true build-win-installer
 
@@ -80,9 +123,11 @@ jobs:
           path: _mesonbuild/${{ steps.set_installer_name.outputs.name }}.exe
           if-no-files-found: error
 
-      - name: Upload installer (release asset)
+      - name: Upload Windows packages (release assets)
         if: ${{ github.event_name == 'release' }}
         shell: powershell
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{ github.ref_name }} _mesonbuild/${{ steps.set_installer_name.outputs.name }}.exe
+          RELEASE_TAG: ${{ github.ref_name }}
+          SETUP_NAME: ${{ steps.set_installer_name.outputs.name }}
+        run: gh release upload $env:RELEASE_TAG "_mesonbuild/${env:SETUP_NAME}.exe" _mesonbuild/OlaWhiteboard-Portable-x64.exe
