@@ -148,6 +148,16 @@ impl Host {
                 "text/javascript; charset=utf-8".into(),
                 Cow::Borrowed(include_bytes!("../data/classroom/cloud-ui.js")),
             ),
+            "/board-tools.js" => (
+                200,
+                "text/javascript; charset=utf-8".into(),
+                Cow::Borrowed(include_bytes!("../data/classroom/board-tools.js")),
+            ),
+            "/board-tool-input.js" => (
+                200,
+                "text/javascript; charset=utf-8".into(),
+                Cow::Borrowed(include_bytes!("../data/classroom/board-tool-input.js")),
+            ),
             "/board.js" => (
                 200,
                 "text/javascript; charset=utf-8".into(),
@@ -177,6 +187,35 @@ impl Host {
     fn call(&self, action: &str, args: &Value) -> Result<Value> {
         let asset = || args["id"].as_str().context("缺少资料编号");
         match action {
+            "renderToolItem" => classroom_document::render_tool_item(&args["item"]),
+            "invertColors" => {
+                let colors: Vec<String> = serde_json::from_value(args["colors"].clone())?;
+                let mut result = serde_json::Map::new();
+                for hex in colors {
+                    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16)?;
+                    let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
+                    let c = rnote_compose::Color::new(channel(16), channel(8), channel(0), 1.)
+                        .to_inverted_brightness_color();
+                    let byte = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
+                    result.insert(
+                        hex,
+                        json!(format!(
+                            "#{:02x}{:02x}{:02x}",
+                            byte(c.r),
+                            byte(c.g),
+                            byte(c.b)
+                        )),
+                    );
+                }
+                Ok(Value::Object(result))
+            }
+            "boardFonts" => {
+                let fonts: std::collections::BTreeSet<_> = rnote_engine::svg::USVG_FONTDB
+                    .faces()
+                    .filter_map(|face| face.families.first().map(|(name, _)| name.as_str()))
+                    .collect();
+                Ok(json!(fonts))
+            }
             "cloudRead" => self.cloud_file(args, false),
             "cloudInsert" => self.cloud_file(args, true),
             "cloudOpenLogin" => {

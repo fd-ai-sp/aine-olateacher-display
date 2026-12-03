@@ -56,8 +56,8 @@ def check_circle_and_modes(page):
     page.locator("#undo").click()
     eraser = page.locator('button[data-tool="eraser"]')
     eraser.click()
-    local_mode = page.get_by_role("button", name="局部擦除", exact=True)
-    object_mode = page.get_by_role("button", name="整对象擦除", exact=True)
+    local_mode = page.get_by_role("button", name="分段擦", exact=True)
+    object_mode = page.get_by_role("button", name="整对象擦", exact=True)
     assert local_mode.is_visible() and local_mode.get_attribute("aria-pressed") == "true", "local erase is the default"
     trigger, popup = eraser.bounding_box(), page.locator("#eraser-options").bounding_box()
     assert abs(trigger["x"] + trigger["width"] / 2 - popup["x"] - popup["width"] / 2) < 4, "open above the eraser"

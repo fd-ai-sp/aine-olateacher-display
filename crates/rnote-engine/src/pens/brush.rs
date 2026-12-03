@@ -386,7 +386,7 @@ fn trigger_brush_sound(engine_view: &mut EngineViewMut) {
     }
 }
 
-fn new_builder(
+pub(crate) fn new_builder(
     builder_type: PenPathBuilderType,
     element: Element,
     now: Instant,

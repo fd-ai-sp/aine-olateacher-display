@@ -4,23 +4,38 @@ use crate::{
     engine::EngineSnapshot,
     fileformats::{FileFormatLoader, FileFormatSaver, rnoteformat::RnoteFile},
     pens::selector::geometry_fit::school,
-    store::StrokeKey,
+    store::{StrokeKey, chrono_comp::StrokeLayer},
     strokes::{
-        BitmapImage, BrushStroke, ShapeStroke, Stroke, VectorImage, resize::ImageSizeOption,
+        BitmapImage, BrushStroke, Content, ShapeStroke, Stroke, TextStroke, VectorImage,
+        resize::ImageSizeOption,
+        textstroke::{FontStyle, RangedTextAttribute, TextAlignment, TextAttribute, TextStyle},
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use p2d::{glamx::DAffine2, math::Vector2};
 use rnote_compose::{
-    Color, Style,
+    Color, Constraints, PenEvent, Style,
+    builders::{PenPathBuilderType, buildable::BuilderProgress},
     penpath::{Element, PenPath},
     shapes::{
         Arrow, CubicBezier, Ellipse, Line, Polygon, Polyline, QuadraticBezier, Rectangle, Shape,
     },
+    style::{
+        PressureCurve,
+        rough::{RoughOptions, roughoptions::FillStyle},
+        smooth::{LineCap, LineStyle, SmoothOptions},
+        textured::{TexturedDotsDistribution, TexturedOptions},
+    },
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashMap, io::Write, path::Path, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    io::Write,
+    path::Path,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 #[derive(Deserialize)]
 struct Scene {
@@ -32,6 +47,7 @@ struct Page {
     items: Vec<Item>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Item {
     #[serde(rename = "type")]
     ty: String,
@@ -42,6 +58,30 @@ struct Item {
     // Erased contours become independent ink strokes and keep the source outline width.
     #[serde(default)]
     width: Option<f64>,
+    #[serde(default)]
+    brush: String,
+    builder: Option<PenPathBuilderType>,
+    pressure_curve: Option<PressureCurve>,
+    density: Option<f64>,
+    distribution: Option<TexturedDotsDistribution>,
+    seed: Option<u64>,
+    #[serde(default)]
+    shape_style: String,
+    line_style: Option<LineStyle>,
+    line_cap: Option<LineCap>,
+    fill: Option<String>,
+    #[serde(default)]
+    cutouts: Vec<Vec<[f64; 2]>>,
+    cut_frame: Option<[f64; 6]>,
+    #[serde(default)]
+    segments: Vec<[[f64; 2]; 2]>,
+    opacity: Option<f64>,
+    fill_style: Option<FillStyle>,
+    hachure_angle: Option<f64>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    text_style: ClassroomText,
     #[serde(default)]
     asset: String,
     #[serde(default)]
@@ -54,6 +94,166 @@ struct Item {
 struct Point {
     x: f64,
     y: f64,
+    pressure: Option<f64>,
+    time: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClassroomText {
+    family: String,
+    size: Option<f64>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    align: Option<TextAlignment>,
+}
+
+fn color(hex: &str, alpha: f64) -> Result<Color> {
+    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16)?;
+    let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
+    Ok(Color::new(channel(16), channel(8), channel(0), alpha))
+}
+
+impl Item {
+    fn style(&self) -> Result<Style> {
+        let width = self
+            .width
+            .unwrap_or(if self.kind == "grid" { 2.3 } else { 4.1 });
+        ensure!(width > 0. && width.is_finite(), "板书线宽必须为正数");
+        let marker = self.brush == "marker";
+        let pressure = if marker {
+            PressureCurve::Const
+        } else {
+            self.pressure_curve.unwrap_or_default()
+        };
+        let mut style = if self.brush == "textured" {
+            Style::Textured(TexturedOptions {
+                density: self
+                    .density
+                    .unwrap_or(5.)
+                    .clamp(TexturedOptions::DENSITY_MIN, TexturedOptions::DENSITY_MAX),
+                distribution: self.distribution.unwrap_or_default(),
+                pressure_curve: pressure,
+                seed: self.seed,
+                ..Default::default()
+            })
+        } else if self.shape_style == "rough" {
+            Style::Rough(RoughOptions {
+                seed: self.seed,
+                fill_style: self.fill_style.unwrap_or_default(),
+                hachure_angle: self.hachure_angle.unwrap_or(-41.0_f64.to_radians()),
+                ..Default::default()
+            })
+        } else {
+            let mut smooth = SmoothOptions {
+                pressure_curve: pressure,
+                ..Default::default()
+            };
+            smooth.update_line_cap(self.line_cap.unwrap_or(LineCap::Rounded));
+            smooth.update_line_style(self.line_style.unwrap_or_default());
+            Style::Smooth(smooth)
+        };
+        let alpha = self
+            .opacity
+            .unwrap_or(if marker { 0.43 } else { 1. })
+            .clamp(0., 1.);
+        style.set_stroke_color(color(&self.color, alpha)?);
+        style.set_stroke_width(width);
+        if let Some(fill) = &self.fill {
+            style.set_fill_color(color(fill, alpha)?);
+        }
+        Ok(style)
+    }
+
+    // Replay sampled points through the same path builder as the native Rnote brush.
+    fn pen_path(&self, pts: &[Vector2]) -> Result<PenPath> {
+        let elements: Vec<_> = pts
+            .iter()
+            .zip(&self.pts)
+            .map(|(p, sample)| Element::new(*p, sample.pressure.unwrap_or(1.).clamp(0., 1.)))
+            .collect();
+        let Some(kind) = self
+            .builder
+            .filter(|b| !matches!(b, PenPathBuilderType::Simple))
+        else {
+            return PenPath::try_from_elements(elements.into_iter()).context("空笔迹");
+        };
+        let start = Instant::now();
+        let mut builder = crate::pens::brush::new_builder(kind, elements[0], start);
+        let mut path = PenPath {
+            start: elements[0],
+            segments: Vec::new(),
+        };
+        let mut elapsed = 0.;
+        for (i, &element) in elements.iter().enumerate().skip(1) {
+            elapsed = self.pts[i]
+                .time
+                .unwrap_or(i as f64 * 8.)
+                .clamp(0., 86400000.)
+                .max(elapsed + 0.1);
+            let now = start + Duration::from_secs_f64(elapsed / 1000.);
+            let modifier_keys = Default::default();
+            let event = if i + 1 == elements.len() {
+                PenEvent::Up {
+                    element,
+                    modifier_keys,
+                }
+            } else {
+                PenEvent::Down {
+                    element,
+                    modifier_keys,
+                }
+            };
+            match builder
+                .handle_event(event, now, Constraints::default())
+                .progress
+            {
+                BuilderProgress::EmitContinue(segs) | BuilderProgress::Finished(segs) => {
+                    path.segments.extend(segs)
+                }
+                BuilderProgress::InProgress => {}
+            }
+        }
+        if path.segments.is_empty() {
+            return PenPath::try_from_elements(elements.into_iter()).context("空笔迹");
+        }
+        Ok(path)
+    }
+    fn text_stroke(&self, a: Vector2, b: Vector2) -> Result<Stroke> {
+        let s = &self.text_style;
+        let mut style = TextStyle::default();
+        if !s.family.is_empty() {
+            style.font_family.clone_from(&s.family);
+        }
+        style.font_size = s.size.unwrap_or(28.).clamp(1., 512.);
+        style.font_weight = if s.bold { 700 } else { 400 };
+        style.font_style = if s.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Regular
+        };
+        style.alignment = s.align.unwrap_or(TextAlignment::Start);
+        style.color = color(&self.color, 1.)?;
+        style.set_max_width(Some((b.x - a.x).abs().max(1.)));
+        for (on, attribute) in [
+            (s.underline, TextAttribute::Underline(true)),
+            (s.strike, TextAttribute::Strikethrough(true)),
+        ] {
+            if on {
+                style.ranged_text_attributes.push(RangedTextAttribute {
+                    range: 0..self.text.len(),
+                    attribute,
+                });
+            }
+        }
+        Ok(Stroke::TextStroke(TextStroke::new(
+            self.text.clone(),
+            a.min(b),
+            style,
+        )))
+    }
 }
 
 const WIDTH: f64 = 1200.;
@@ -203,28 +403,106 @@ fn strokes(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> R
             ImageSizeOption::ImposeSize((b - a).abs()),
         )?)]);
     }
-    let mut style = Style::default();
-    let rgb = u32::from_str_radix(item.color.trim_start_matches('#'), 16)?;
-    let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
-    style.set_stroke_color(Color::new(channel(16), channel(8), channel(0), 1.));
-    let width = item
-        .width
-        .unwrap_or(if item.kind == "grid" { 2.3 } else { 4.1 });
-    ensure!(width.is_finite() && width > 0., "板书线宽必须为正数");
-    style.set_stroke_width(width);
+    if item.ty == "text" {
+        return Ok(vec![item.text_stroke(a, b)?]);
+    }
+    let style = item.style()?;
     if item.ty == "ink" {
-        let path = PenPath::try_from_elements(pts.into_iter().map(|p| Element::new(p, 1.)))
-            .context("空笔迹")?;
+        let path = item.pen_path(&pts)?;
         return Ok(vec![Stroke::BrushStroke(BrushStroke::from_penpath(
             path, style,
         ))]);
     }
     ensure!(item.ty == "shape", "未知板书对象");
+    if !item.segments.is_empty() {
+        ensure!(
+            FRAMES.contains_key(&item.kind) && pts.len() == 4,
+            "网格或坐标系的边框无效"
+        );
+        let project = |[u, v]: [f64; 2]| pts[0] + (pts[1] - pts[0]) * u + (pts[3] - pts[0]) * v;
+        return Ok(item
+            .segments
+            .iter()
+            .map(|&[a, b]| {
+                Stroke::ShapeStroke(ShapeStroke::new(
+                    Shape::Line(Line {
+                        start: project(a),
+                        end: project(b),
+                    }),
+                    style.clone(),
+                ))
+            })
+            .collect());
+    }
     Ok(
         component_shapes(&item.kind, &pts, item.angle, item.variant)?
             .into_iter()
             .map(|shape| Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())))
             .collect(),
+    )
+}
+
+/// Render pressure, texture and rough geometry with the same engine used to save the file.
+/// One SVG image isolates Cairo glyph/clip IDs from other objects in the WebView.
+pub fn render_tool_item(value: &Value) -> Result<Value> {
+    let item: Item = serde_json::from_value(value.clone())?;
+    ensure!(
+        matches!(item.ty.as_str(), "ink" | "shape"),
+        "无效的预览对象"
+    );
+    let strokes = strokes(&item, 0., &|_| bail!("无效的预览对象"))?;
+    // Hit-testing a modeled brush uses its rendered centerline, including interpolated pressure.
+    let mut centerline = Vec::new();
+    if let [Stroke::BrushStroke(ink)] = strokes.as_slice()
+        && matches!(
+            item.builder,
+            Some(PenPathBuilderType::Curved | PenPathBuilderType::Modeled)
+        )
+    {
+        let mut start = ink.path.start;
+        centerline
+            .push(serde_json::json!({"x":start.pos.x,"y":start.pos.y,"pressure":start.pressure}));
+        for &seg in &ink.path.segments {
+            let end = seg.end();
+            let flattened = PenPath {
+                start,
+                segments: vec![seg],
+            }
+            .to_kurbo_flattened(0.35);
+            let points: Vec<_> = flattened
+                .elements()
+                .iter()
+                .filter_map(|el| match el {
+                    kurbo::PathEl::LineTo(p) => Some(*p),
+                    _ => None,
+                })
+                .collect();
+            let mut prev = kurbo::Point::new(start.pos.x, start.pos.y);
+            let mut length = 0.;
+            let lengths: Vec<_> = points
+                .iter()
+                .map(|&p| {
+                    length += prev.distance(p);
+                    prev = p;
+                    length
+                })
+                .collect();
+            for (p, along) in points.iter().zip(lengths) {
+                let pressure =
+                    start.pressure + (end.pressure - start.pressure) * (along / length.max(1e-8));
+                centerline.push(serde_json::json!({"x":p.x,"y":p.y,"pressure":pressure}));
+            }
+            start = end;
+        }
+    }
+    let mut images = strokes.iter().map(|s| s.gen_svg());
+    let mut svg = images.next().context("空图形")??;
+    for image in images {
+        svg.merge([image?]);
+    }
+    let b = svg.bounds;
+    Ok(
+        serde_json::json!({"svg":svg.to_document(),"x":b.mins.x,"y":b.mins.y,"w":b.extents().x,"h":b.extents().y,"centerline":centerline}),
     )
 }
 
@@ -259,8 +537,12 @@ pub fn save(
                 .insert_stroke(Stroke::VectorImage(lesson), None);
         }
         for item in &page.items {
-            for object in strokes(item, top, image)? {
-                let key = engine.store.insert_stroke(object, None);
+            for mut object in strokes(item, top, image)? {
+                if !item.cutouts.is_empty() {
+                    object = masked_fill(item, object, top)?;
+                }
+                let layer = (item.brush == "marker").then_some(StrokeLayer::Highlighter);
+                let key = engine.store.insert_stroke(object, layer);
                 if item.ty == "image" {
                     bitmaps.insert(item.asset.clone(), key);
                 }
@@ -281,6 +563,42 @@ pub fn save(
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     Ok(())
+}
+
+// A native shape cannot contain arbitrary holes. Preserve the clipped vector and keep the
+// editable source geometry and local cut coordinates in the classroom scene beside it.
+fn masked_fill(item: &Item, object: Stroke, top: f64) -> Result<Stroke> {
+    ensure!(
+        item.ty == "shape" && item.fill.is_some(),
+        "擦除区域缺少原图形"
+    );
+    let [a, b, c, d, e, f] = item.cut_frame.context("擦除区域缺少坐标系")?;
+    let mut image = object.gen_svg()?;
+    let bounds = image.bounds;
+    let (w, h) = (bounds.extents().x, bounds.extents().y);
+    let (x, y) = (bounds.mins.x, bounds.mins.y);
+    let holes: String = item
+        .cutouts
+        .iter()
+        .map(|poly| {
+            let points = poly
+                .iter()
+                .map(|[u, v]| format!("{u},{v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(r#"<polygon points="{points}" fill="black"/>"#)
+        })
+        .collect();
+    let f = f + top;
+    image.svg_data = format!(
+        r##"<defs><mask id="cut" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" height="{h}"><rect x="{x}" y="{y}" width="{w}" height="{h}" fill="white"/><g transform="matrix({a} {b} {c} {d} {e} {f})">{holes}</g></mask></defs><g mask="url(#cut)">{}</g>"##,
+        image.svg_data
+    );
+    Ok(Stroke::VectorImage(VectorImage::from_svg_str(
+        &image.to_document(),
+        bounds.mins,
+        ImageSizeOption::ImposeSize(bounds.extents()),
+    )?))
 }
 
 /// Preserve the original editor for existing Rnote files without classroom scene metadata.

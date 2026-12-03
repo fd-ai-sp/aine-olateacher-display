@@ -138,7 +138,8 @@ function page() {
   return model.pages[model.page];
 }
 function snapshot() {
-  return JSON.stringify({ pages: model.pages, page: model.page });
+  return JSON.stringify({ pages: model.pages, page: model.page }, (_key, value) =>
+    value?.cutouts?.length ? {...value, cutFrame:cutFrame(value)} : value);
 }
 function record(before) {
   if (before === snapshot()) return;
@@ -147,6 +148,7 @@ function record(before) {
   redoStack = [];
 }
 function restore(from, to) {
+  endText(true); cancelVertices(); closeToolMenu();
   cancelLocalErase();
   cancelPlacement();
   if (!from.length) return;
@@ -154,7 +156,7 @@ function restore(from, to) {
   const saved = JSON.parse(from.pop());
   model.pages = saved.pages;
   model.page = saved.page;
-  model.selected = null;
+  selectItems([]);
   cancelCandidate();
   render();
 }
@@ -512,6 +514,7 @@ function renderCatalog() {
 }
 function openCatalog(open) {
   if (open) {
+    closeToolMenu();
     openDrawer(false);
     cancelPlacement();
     cancelCandidate();
@@ -716,9 +719,9 @@ window.addEventListener('blur', () => {
 function frameLines(item) {
   const [a, b, , d] = item.pts;
   const template = schoolByKey.get(item.kind);
-  const paths = template ? template.variants[item.variant || 0] : frameTemplates[item.kind];
+  const paths = item.segments || (template ? template.variants[item.variant || 0] : frameTemplates[item.kind]);
   const project = ([x, y]) => {
-    if (!template) { x /= 100; y /= 64; }
+    if (!template && !item.segments) { x /= 100; y /= 64; }
     return point(a.x + (b.x-a.x)*x + (d.x-a.x)*y, a.y + (b.y-a.y)*x + (d.y-a.y)*y);
   };
   return paths.map((line) => line.map(project));
@@ -816,25 +819,27 @@ function positionToolPopup(popup, trigger) {
   const workspace = $('workspace').getBoundingClientRect();
   const button = trigger.getBoundingClientRect();
   const center = button.x + button.width / 2 - workspace.x;
+  popup.style.setProperty('--menu-height', Math.max(70, button.top-workspace.top-36)+'px');
   const left = Math.max(6, Math.min(center - popup.offsetWidth / 2, workspace.width - popup.offsetWidth - 6));
   popup.style.left = left + 'px';
   popup.style.bottom = (workspace.bottom - button.top + 9) + 'px';
   popup.style.setProperty('--tip-x', (center - left) + 'px');
 }
-function showEraserOptions(open) {
-  $('eraser-options').hidden = !open;
-  $('eraser').setAttribute('aria-expanded', String(open));
-  if (open) positionToolPopup($('eraser-options'), $('eraser'));
-}
 function setTool(tool) {
+  if (editingText && tool !== 'text') endText(true);
+  if (tool !== 'select') selectItems([]);
+  if (tool !== 'text') pendingSymbol = '';
+  cancelVertices();
+  closeToolMenu();
   cancelLocalErase();
   if (tool !== 'component') clearPlacement();
   cancelCandidate();
   model.tool = tool;
   $('board').dataset.tool = tool;
   $('board').dataset.eraseMode = model.eraserMode;
-  $('ink-palette').hidden = true;
-  showEraserOptions(false);
+  const more = ['shape','text','laser','pan','zoom','space'].includes(tool);
+  $('more-tools').classList.toggle('active', more);
+  $('more-tools').setAttribute('aria-pressed', String(more));
   document.querySelectorAll('button[data-tool]').forEach((b) => {
     b.classList.toggle('active', b.dataset.tool === tool);
     b.setAttribute('aria-pressed', String(b.dataset.tool === tool));
@@ -889,6 +894,8 @@ function spin(p, center, angle) {
   return point(center.x + x * cs - y * sn, center.y + x * sn + y * cs);
 }
 function bounds(item) {
+  const art = nativeArt.get(item);
+  if (art?.pts === item.pts && art.result?.centerline?.length) return box(art.result.centerline);
   if (item.kind === 'foci_ellipse') {
     const { center, rx, ry, angle } = ellipseFromFoci(item.pts);
     const w = Math.hypot(rx * Math.cos(angle), ry * Math.sin(angle)),
@@ -920,8 +927,11 @@ function objNode(item) {
       href: assetUrl(item.asset),
       preserveAspectRatio: 'none',
     });
+  } else if (item.type === 'text') {
+    el = textNode(item);
   } else if (item.type === 'ink') {
     el = svg('path', { d: pathData(p), fill: 'none' });
+    if (item.brush === 'marker') el.setAttribute('opacity','.43');
   } else if (item.kind === 'foci_ellipse') {
     const f = ellipseFromFoci(p);
     el = svg('ellipse', {
@@ -960,11 +970,14 @@ function objNode(item) {
       fill: 'none',
     });
   }
-  if (item.type !== 'image') {
+  if (item.type === 'ink' || item.type === 'shape') {
     el.setAttribute('stroke', item.color);
     el.setAttribute('stroke-width', outlineWidth(item));
     el.setAttribute('stroke-linejoin', 'round');
     el.setAttribute('stroke-linecap', 'round');
+    if (item.type === 'shape') styleShape(item, el);
+    if (usesNativeArt(item)) el = decoratedNode(item, el);
+    if (item.cutouts?.length) el = maskedShape(item, el);
   }
   el.dataset.object = item.id;
   return el;
@@ -972,6 +985,10 @@ function objNode(item) {
 function renderSelected() {
   const g = $('selected');
   g.replaceChildren();
+  const items = selectedItems();
+  if (items.length > 1 || (items.length === 1 && items[0].type !== 'shape')) {
+    selectionFrame(g, items); return;
+  }
   const o = page().items.find((item) => item.id === model.selected);
   if (!o) return;
   const b = bounds(o);
@@ -1069,11 +1086,12 @@ function hasNotes(cur) {
 }
 function render() {
   const cur = page();
-  $('world').setAttribute('transform', 'translate(600 280) scale(' + model.zoom + ') translate(-600 -280)');
+  $('world').setAttribute('transform', 'translate(' + (600 + viewOffset.x) + ' ' + (280 + viewOffset.y) + ') scale(' + model.zoom + ') translate(-600 -280)');
   $('lesson').style.display = cur.lesson ? '' : 'none';
   renderNotes(cur.lesson && hasNotes(cur));
   const objects = $('objects');
-  objects.replaceChildren(...cur.items.map(objNode));
+  const markers = cur.items.filter(o => o.brush === 'marker');
+  objects.replaceChildren(...markers.concat(cur.items.filter(o => o.brush !== 'marker')).map(objNode));
   renderSelected();
   $('pages').textContent = model.page + 1 + ' / ' + model.pages.length;
   $('prev').disabled = model.page === 0;
@@ -1081,8 +1099,8 @@ function render() {
   $('undo').disabled = undoStack.length === 0;
   $('redo').disabled = redoStack.length === 0;
   $('scale').textContent = Math.round(model.zoom * 100) + '%';
-  $('smaller').disabled = model.zoom <= 0.75;
-  $('larger').disabled = model.zoom >= 1.5;
+  $('smaller').disabled = model.zoom <= 0.25;
+  $('larger').disabled = model.zoom >= 4;
 }
 
 // Coordinates are always stored in page units, independent of viewport zoom.
@@ -1174,13 +1192,15 @@ function handleAt(p) {
   return undefined;
 }
 function objectAt(p) {
-  return page()
-    .items.toReversed()
-    .find((o) => {
-      if (!inBox(p, bounds(o), 10)) return false;
-      if (o.type !== 'ink') return true;
-      return o.pts.some((q, i) => i && lineError(p, o.pts[i - 1], q) < 12);
-    });
+  // Highlighter ink is visually beneath ordinary objects regardless of insertion order.
+  const hits = (o) => {
+    const tolerance = Math.max(10, outlineWidth(o)/2 + 3);
+    if (!inBox(p, bounds(o), tolerance)) return false;
+    if (o.type !== 'ink') return true;
+    const [line] = outlinePaths(o);
+    return line.some((q,i) => i && lineError(p,line[i-1],q) <= tolerance);
+  };
+  return page().items.findLast(o => o.brush !== 'marker' && hits(o)) || page().items.findLast(o => o.brush === 'marker' && hits(o));
 }
 
 // Intersect one outline segment with the round footprint swept between two pointer events.
@@ -1235,7 +1255,12 @@ function cutPath(points, from, to, radius) {
       continue;
     }
     changed = true;
-    const at = (t) => point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    const at = (t) => {
+      const q = point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+      if (a.pressure != null && b.pressure != null) q.pressure = a.pressure + (b.pressure-a.pressure)*t;
+      if (a.time != null && b.time != null) q.time = a.time + (b.time-a.time)*t;
+      return q;
+    };
     if (cut[0] > 0) piece.push(at(cut[0]));
     if (piece.length > 1) pieces.push(piece);
     piece = cut[1] < 1 ? [at(cut[1]), b] : [b];
@@ -1259,11 +1284,15 @@ function outlineWidth(item) {
 // grids, arrows and solid projections keep their separate lines and original vertices.
 function outlinePaths(item) {
   const pts = item.pts;
-  if (item.type === 'ink') return [pts];
+  if (item.type === 'ink') {
+    const art = nativeArt.get(item);
+    return [art?.pts === pts && art.result?.centerline?.length ? art.result.centerline : pts];
+  }
   if (item.kind === 'arrow') return arrowLines(...pts);
   if (framedSchool(item.kind) || catalogByKey.get(item.kind)?.group === 'axes') return frameLines(item);
   if (['circle', 'ellipse', 'foci_ellipse', 'quadbez', 'cubbez'].includes(item.kind)) {
-    const curve = $('objects').querySelector('[data-object="' + item.id + '"]');
+    const node = $('objects').querySelector('[data-object="' + item.id + '"]');
+    const curve = node.querySelector('[data-outline]') || node;
     const length = curve.getTotalLength();
     const steps = Math.max(2, Math.ceil(length / 3));
     const matrix = curve.transform.baseVal.consolidate()?.matrix;
@@ -1286,7 +1315,7 @@ function eraseBetween(from, to) {
   let changed = false;
   const sweep = box([from, to]);
   const remaining = page().items.flatMap((item) => {
-    if (item.type === 'image') return [item];
+    if (item.type !== 'shape' && item.type !== 'ink') return [item];
     let entry = gesture.outlines.get(item);
     if (!entry) {
       entry = { bounds: item.kind === 'arrow' ? box(arrowLines(...item.pts).flat()) : bounds(item) };
@@ -1297,11 +1326,19 @@ function eraseBetween(from, to) {
     if (sweep.x > b.x + b.w + radius || sweep.x + sweep.w < b.x - radius ||
         sweep.y > b.y + b.h + radius || sweep.y + sweep.h < b.y - radius) return [item];
     entry.paths ??= outlinePaths(item);
+    if (item.fill) {
+      const hit = isInsidePolygon(from,entry.paths[0]) || isInsidePolygon(to,entry.paths[0]) ||
+        entry.paths.some(line => line.some((p,i) => i && erasedInterval(line[i-1],p,from,to,radius)));
+      if (hit && cutFilledShape(item,from,to,gesture.radius)) changed = true;
+      return [item];
+    }
     const cuts = entry.paths.map((pts) => cutPath(pts, from, to, radius));
     if (cuts.every((cut) => cut === null)) return [item];
     changed = true;
     return cuts.flatMap((cut, i) => (cut ?? [entry.paths[i]]).map((pts) => {
-      const fragment = stroke(pts, item.color);
+      const fragment = item.type === 'ink' ? {...item, id:++id, pts} : stroke(pts, item.color);
+      if (item.type === 'ink' && entry.paths[0] !== item.pts) fragment.builder = 'simple';
+      if (item.opacity != null) fragment.opacity = item.opacity;
       if (width !== 4.1) fragment.width = width;
       return fragment;
     }));
@@ -1316,16 +1353,29 @@ function advanceEraser(event) {
   for (const sample of [...(event.getCoalescedEvents?.() ?? []), event]) {
     const p = local(sample);
     if (p.x === gesture.last.x && p.y === gesture.last.y) continue;
-    if (eraseBetween(gesture.last, p)) changed = true;
+    if (model.eraserMode === 'object' ? eraseWholeObjects(gesture.last,p) : eraseBetween(gesture.last,p)) changed = true;
     gesture.last = p;
   }
   if (changed) render();
+}
+
+function eraseWholeObjects(from,to) {
+  const touched = objectAt(to), original = page().items;
+  page().items = original.filter(item => {
+    if (item === touched) return false;
+    if (from === to) return true;
+    const b = bounds(item), sweep = box([from,to]), r = gesture.radius;
+    if (b.x > sweep.x+sweep.w+r || b.x+b.w < sweep.x-r || b.y > sweep.y+sweep.h+r || b.y+b.h < sweep.y-r) return true;
+    return !selectableLines(item).some(line => line.some((p,i) => i && erasedInterval(line[i-1],p,from,to,r)));
+  });
+  return page().items.length !== original.length;
 }
 
 function drawGesture() {
   const g = $('gesture');
   g.replaceChildren();
   if (!gesture) return;
+  if (previewToolInput(gesture, g)) return;
   if (gesture.mode === 'component') {
     previewComponent(gesture, gesture.last);
   } else if (gesture.mode === 'eraser') {
@@ -1349,16 +1399,7 @@ function drawGesture() {
       })
     );
   } else if (gesture.mode === 'pen') {
-    g.append(
-      svg('path', {
-        d: pathData(gesture.points),
-        fill: 'none',
-        stroke: model.color,
-        'stroke-width': 4,
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      })
-    );
+    g.append(penPreview(penItem(gesture.points, id + 1)));
   }
 }
 function moveSelection(p) {
@@ -1369,10 +1410,16 @@ function moveSelection(p) {
   if (data.mode === 'move') {
     const dx = p.x - data.start.x,
       dy = p.y - data.start.y;
-    o.pts = orig.map((q) => point(q.x + dx, q.y + dy));
+    o.pts = orig.map((q) => translatePoint(q, dx, dy));
     return;
   }
   const i = data.index;
+  if (toolPrefs.lockAspect && typeof i === 'number' && orig.length > 2) {
+    const anchor = orig[(i + Math.floor(orig.length / 2)) % orig.length];
+    const factor = Math.max(.05, distance(anchor, p) / Math.max(.001, distance(anchor, orig[i])));
+    o.pts = orig.map(q => ({...q, x:anchor.x+(q.x-anchor.x)*factor, y:anchor.y+(q.y-anchor.y)*factor}));
+    return;
+  }
   if (i === 'rotate') {
     const c = data.center,
       delta = Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(data.start.y - c.y, data.start.x - c.x);
@@ -1385,6 +1432,10 @@ function moveSelection(p) {
     o.pts[1] = point(orig[0].x + r, orig[0].y + r);
   } else if (o.kind === 'ellipse') {
     const q = spin(p, orig[0], -(o.angle || 0));
+    if (toolPrefs.lockAspect) {
+      const axis = i === 1 ? 'x' : 'y', scale = Math.abs(q[axis]-orig[0][axis]) / Math.max(.01,Math.abs(orig[1][axis]-orig[0][axis]));
+      o.pts[1] = point(orig[0].x+(orig[1].x-orig[0].x)*scale,orig[0].y+(orig[1].y-orig[0].y)*scale); return;
+    }
     if (i === 1) o.pts[1].x = orig[0].x + Math.max(4, Math.abs(q.x - orig[0].x));
     else o.pts[1].y = orig[0].y + Math.max(4, Math.abs(q.y - orig[0].y));
   } else if (schoolByKey.get(o.kind)?.polygon || ['sphere','hemisphere','cube','annulus','semicircle','point'].includes(o.kind) || o.kind?.endsWith('_angle')) {
@@ -1414,17 +1465,21 @@ function moveSelection(p) {
 $('board').addEventListener('pointerdown', (e) => {
   if (gesture || cardPress || !e.isPrimary || e.button !== 0) return;
   e.preventDefault();
-  $('ink-palette').hidden = true;
+  closeToolMenu();
   cancelCandidate();
   const p = local(e);
   const old = snapshot();
   const mode = model.tool;
   const handle = mode === 'select' ? handleAt(p) : undefined;
-  if (mode === 'component' && placementKey) {
+  const extra = startToolInput(e, p, old);
+  if (extra === true) return;
+  if (extra) {
+    gesture = extra;
+  } else if (mode === 'component' && placementKey) {
     gesture = { mode, key: placementKey, start: p, last: p, before: old };
   } else if (mode === 'select') {
     const item = handle !== undefined ? page().items.find((o) => o.id === model.selected) : objectAt(p);
-    model.selected = item?.id || null;
+    selectItems(item ? [item] : []);
     render();
     if (!item) return;
     const bb = bounds(item);
@@ -1439,21 +1494,12 @@ $('board').addEventListener('pointerdown', (e) => {
     };
   } else if (mode === 'eraser') {
     model.selected = null;
-    if (model.eraserMode === 'object') {
-      const item = objectAt(p);
-      if (item) {
-        page().items = page().items.filter((o) => o.id !== item.id);
-        record(old);
-        render();
-      }
-      return;
-    }
     gesture = { mode, last: p, before: old, radius: 14 / $('world').getScreenCTM().a, outlines: new WeakMap() };
-    if (eraseBetween(p, p)) render();
+    if (model.eraserMode === 'object' ? eraseWholeObjects(p,p) : eraseBetween(p,p)) render();
   } else {
     model.selected = null;
     renderSelected();
-    gesture = { mode, start: p, last: p, before: old, points: [p] };
+    gesture = { mode, start: p, last: p, before: old, startTime:e.timeStamp, points: [mode === 'pen' ? pressurePoint(e,e.timeStamp) : p] };
   }
   gesture.pointer = e.pointerId;
   $('board').setPointerCapture(e.pointerId);
@@ -1464,6 +1510,8 @@ $('board').addEventListener('pointerleave', () => {
 });
 $('board').addEventListener('pointermove', (e) => {
   if (!gesture) {
+    if (vertexDraft && e.isPrimary && !e.buttons) previewVertices(local(e));
+    if (gridDraft && e.isPrimary && !e.buttons) $('gesture').replaceChildren(objNode(gridShape(gridDraft,local(e))));
     if (placementKey && e.isPrimary && !e.buttons) {
       const p = local(e);
       previewComponent({ key: placementKey, start: p }, p);
@@ -1477,9 +1525,10 @@ $('board').addEventListener('pointermove', (e) => {
     return;
   }
   const p = local(e);
+  if (moveToolInput(gesture, e, p)) return;
   gesture.last = gesture.fromCatalog && !overBoard(e) ? null : p;
   if (gesture.mode === 'pen') {
-    gesture.points.push(p);
+    appendPenSamples(e);
     drawGesture();
   } else if (gesture.mode === 'geo' || gesture.mode === 'component') drawGesture();
   else {
@@ -1491,6 +1540,9 @@ function finishBoardGesture(e) {
   if (!gesture || gesture.pointer !== e.pointerId) return;
   const g = gesture,
     p = local(e);
+  if (finishToolInput(g, e, p)) {
+    gesture = null; drawGesture(); render(); return;
+  }
   if (g.mode === 'eraser') {
     advanceEraser(e);
     record(g.before);
@@ -1509,9 +1561,11 @@ function finishBoardGesture(e) {
     notify('已放置' + catalogByKey.get(g.key).name);
   }
   if (g.mode === 'pen') {
-    g.points.push(p);
-    if (g.points.length === 2 && distance(g.points[0], p) < 1) g.points[1] = point(p.x + 0.1, p.y + 0.1);
-    page().items.push(stroke(g.points, model.color));
+    appendPenSamples(e);
+    if (g.points.length === 1) g.points.push(translatePoint(g.points[0], .1, .1));
+    const item = penItem(g.points, id + 1);
+    item.id = ++id;
+    page().items.push(item);
     record(g.before);
   }
   if (g.mode === 'move' || g.mode === 'handle') {
@@ -1531,6 +1585,7 @@ function cancelBoardGesture() {
   }
   const old = JSON.parse(gesture.before);
   const pointer = gesture.pointer;
+  if (gesture.offset) { Object.assign(viewOffset, gesture.offset); model.zoom = gesture.zoom; }
   model.pages = old.pages;
   model.page = old.page;
   gesture = null;
@@ -1545,37 +1600,11 @@ $('board').addEventListener('pointercancel', (e) => {
   if (gesture?.pointer === e.pointerId) cancelBoardGesture();
 });
 $('board').addEventListener('lostpointercapture', (e) => {
-  if (gesture?.pointer === e.pointerId) cancelLocalErase();
+  if (!gesture?.fromCatalog && gesture?.pointer === e.pointerId) cancelBoardGesture();
 });
-document.querySelectorAll('button[data-tool]').forEach(
-  (b) =>
-    (b.onclick = (event) => {
-      const openOptions = b.dataset.tool === 'eraser' && $('eraser-options').hidden;
-      model.selected = null;
-      setTool(b.dataset.tool);
-      if (openOptions) {
-        showEraserOptions(true);
-        if (event.detail === 0) $('eraser-options').querySelector('[aria-pressed="true"]').focus();
-      }
-      renderSelected();
-      if (model.tool === 'geo') notify('用笔框住一个图形');
-    })
-);
-for (const option of $('eraser-options').querySelectorAll('[data-erase-mode]')) {
-  option.onclick = () => {
-    model.eraserMode = option.dataset.eraseMode;
-    $('board').dataset.eraseMode = model.eraserMode;
-    for (const button of $('eraser-options').querySelectorAll('button')) {
-      button.setAttribute('aria-pressed', String(button === option));
-    }
-    $('eraser').title = '橡皮 · ' + option.textContent;
-    showEraserOptions(false);
-    $('eraser').focus();
-  };
-}
-document.addEventListener('pointerdown', (event) => {
-  if (!$('eraser-options').hidden && !event.target.closest('#eraser, #eraser-options')) showEraserOptions(false);
-});
+document.querySelector('[data-tool="geo"]').onclick = () => {
+  setTool('geo'); renderSelected(); notify('用笔框住一个图形');
+};
 document.querySelectorAll('[data-filter]').forEach(
   (b) =>
     (b.onclick = () => {
@@ -1583,36 +1612,8 @@ document.querySelectorAll('[data-filter]').forEach(
       listFiles();
     })
 );
-$('colors').onclick = () => {
-  showEraserOptions(false);
-  $('ink-palette').hidden = !$('ink-palette').hidden;
-  positionToolPopup($('ink-palette'), $('colors'));
-  cancelCandidate();
-};
-for (const [name, col] of [
-  ['墨黑', inkColor],
-  ['松绿', '#177a5c'],
-  ['蓝色', '#2c6594'],
-  ['赭红', '#ad563b'],
-]) {
-  const b = button(
-    '',
-    () => {
-      model.color = col;
-      document.documentElement.style.setProperty('--current', col);
-      model.selected = null;
-      setTool('pen');
-      renderSelected();
-    },
-    'color-option'
-  );
-  b.title = name;
-  b.setAttribute('aria-label', name);
-  const i = document.createElement('i');
-  i.style.background = col;
-  b.append(i);
-  $('swatches').append(b);
-}
+installToolMenus();
+installToolInput();
 // Export the lesson lettering alongside the editable strokes in a standard Rnote document.
 function lessonLayer(p) {
   if (!p.lesson) return null;
@@ -1639,6 +1640,8 @@ function loadDocument(data) {
   if (!data) return;
   cancelLocalErase();
   cancelPlacement();
+  endText(false); selectItems([]);
+  Object.assign(viewOffset, {x:0,y:0}); model.zoom = 1;
   model.pages = data.pages;
   model.page = data.page;
   model.selected = null;
@@ -1702,6 +1705,8 @@ window.classroomWindowState = (expanded) => {
 };
 $('full').onclick = () => native('toggleMaximize').catch(report);
 function switchPage(n) {
+  endText(true); closeToolMenu(); cancelVertices(); selectItems([]);
+  $('laser-trails').replaceChildren();
   cancelLocalErase();
   if (n < 0 || n >= model.pages.length) return;
   cancelPlacement();
@@ -1721,11 +1726,11 @@ $('add-page').onclick = () => {
   render();
 };
 $('smaller').onclick = () => {
-  model.zoom = Math.max(0.75, model.zoom - 0.25);
+  model.zoom = Math.max(0.25, model.zoom - 0.25);
   render();
 };
 $('larger').onclick = () => {
-  model.zoom = Math.min(1.5, model.zoom + 0.25);
+  model.zoom = Math.min(4, model.zoom + 0.25);
   render();
 };
 $('undo').onclick = () => restore(undoStack, redoStack);
@@ -1773,10 +1778,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (!$('eraser-options').hidden) {
-      showEraserOptions(false);
-      $('eraser').focus();
-    }
+    if (menuOwner) { closeToolMenu(true); return; }
     cancelCandidate();
     cancelPlacement();
     closeModal();
@@ -1802,7 +1804,3 @@ native('open').then(loadDocument).catch(report);
 void checkClassroomAccount();
 if (location.hash === '#components') openCatalog(true);
 new ResizeObserver(renderSelected).observe($('paper'));
-window.addEventListener('resize', () => {
-  positionToolPopup($('eraser-options'), $('eraser'));
-  positionToolPopup($('ink-palette'), $('colors'));
-});

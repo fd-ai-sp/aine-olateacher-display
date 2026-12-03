@@ -2,6 +2,77 @@ use super::*;
 use crate::{engine::EngineSnapshot, strokes::Stroke};
 
 #[test]
+fn erased_filled_shape_keeps_its_cutout_in_the_native_page() {
+    let scene = serde_json::json!({"page":1,"pages":[{"items":[]},{"items":[{
+        "id":7,"type":"shape","kind":"rect","color":"#123456","fill":"#ffdd22",
+        "pts":[{"x":100,"y":20},{"x":220,"y":20},{"x":220,"y":120},{"x":100,"y":120}],
+        "cutFrame":[120,0,0,100,100,20],"cutouts":[[[0.4,0.4],[0.6,0.4],[0.6,0.6],[0.4,0.6]]]
+    }]}]});
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("填充擦除.rnote");
+    save(&file, &scene, &[None, None], &|_| {
+        anyhow::bail!("unexpected bitmap")
+    })
+    .unwrap();
+    let snap = futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(
+        std::fs::read(&file).unwrap(),
+    ))
+    .unwrap();
+    let Stroke::VectorImage(vector) = snap.stroke_components.values().next().unwrap().as_ref()
+    else {
+        panic!("expected an editable masked vector");
+    };
+    let raster = vector.gen_svg().unwrap().gen_image(1.).unwrap();
+    let alpha = |x: u32| {
+        raster.data.as_ref()[((raster.pixel_height / 2 * raster.pixel_width + x) * 4 + 3) as usize]
+    };
+    assert_eq!(
+        alpha(raster.pixel_width / 2),
+        0,
+        "the erased center is transparent on page two"
+    );
+    assert!(
+        alpha(raster.pixel_width / 4) > 240,
+        "the neighboring fill survives native rendering"
+    );
+    assert_eq!(open(&file).unwrap().0, scene);
+}
+
+#[test]
+fn tool_styles_and_text_save_as_editable_native_strokes() {
+    let scene = serde_json::json!({"page":0,"pages":[{"items":[
+        {"id":1,"type":"ink","brush":"textured","seed":17,"density":6.0,"pressureCurve":"sqrt","width":8,"color":"#123456","pts":[{"x":5,"y":10,"pressure":0.3},{"x":50,"y":10,"pressure":0.8}]},
+        {"id":2,"type":"ink","brush":"marker","width":14,"color":"#abcd12","pts":[{"x":8,"y":20},{"x":80,"y":20}]},
+        {"id":3,"type":"shape","kind":"line","shapeStyle":"rough","color":"#345612","pts":[{"x":6,"y":30},{"x":72,"y":30}]},
+        {"id":4,"type":"text","text":"公式 ∠B","textStyle":{"family":"Microsoft YaHei","size":28,"bold":true,"underline":true,"align":"center"},"color":"#123456","pts":[{"x":9,"y":40},{"x":290,"y":88}]}
+    ]}]});
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("课堂工具.rnote");
+    save(&file, &scene, &[None], &|_| {
+        anyhow::bail!("unexpected bitmap")
+    })
+    .unwrap();
+    let snap = futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(
+        std::fs::read(&file).unwrap(),
+    ))
+    .unwrap();
+    let entries: Vec<_> = snap
+        .stroke_components
+        .values()
+        .map(|s| s.as_ref())
+        .collect();
+    assert!(entries.iter().any(|s| matches!(s, Stroke::BrushStroke(b) if matches!(&b.style, Style::Textured(t) if t.seed == Some(17) && t.density == 6.0) && b.path.start.pressure == 0.3)));
+    assert!(entries.iter().any(|s| matches!(s, Stroke::BrushStroke(b) if b.style.stroke_color().is_some_and(|c| c.a < 0.6) && b.style.stroke_width() == 14.0)));
+    assert!(
+        entries
+            .iter()
+            .any(|s| matches!(s, Stroke::ShapeStroke(s) if matches!(s.style, Style::Rough(_))))
+    );
+    assert!(entries.iter().any(|s| matches!(s, Stroke::TextStroke(t) if t.text == "公式 ∠B" && t.text_style.font_weight == 700 && t.text_style.ranged_text_attributes.len() == 1)));
+    assert_eq!(open(&file).unwrap().0, scene);
+}
+
+#[test]
 fn erased_grid_fragments_keep_their_width_in_native_ink() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("fragments.rnote");
