@@ -1,6 +1,7 @@
 //! GTK owns the Windows window. Its WebView2 child renders the signed-off board in CSS pixels.
 use anyhow::{Context, Result, bail, ensure};
-use classroom_link::{Classroom, Inbox, SavedFile};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use classroom_link::CloudDrive;
 use gtk4::{Application, ApplicationWindow, glib, prelude::*};
 use p2d::{bounding_volume::Aabb, math::Vector2};
 use raw_window_handle::{
@@ -23,7 +24,7 @@ use std::{
     num::NonZeroIsize,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -46,43 +47,107 @@ const INDEX: &[u8] = include_bytes!("../data/classroom/index.html");
 const BOARD_JS: &str = include_str!("../data/classroom/board.js");
 
 struct Host {
-    link: Option<Arc<Classroom>>,
-    offline: Option<Inbox>,
+    cloud: CloudDrive,
     doc: PathBuf,
     images: Mutex<HashMap<String, Vec<u8>>>,
     file_lock: Mutex<()>,
+    // Documents explicitly opened in an external viewer belong only to this classroom login.
+    downloads: Mutex<Option<(String, tempfile::TempDir)>>,
 }
 impl Host {
-    fn files(&self) -> Result<Vec<SavedFile>> {
-        if let Some(link) = &self.link {
-            link.inbox.saved()
-        } else {
-            self.offline
-                .as_ref()
-                .context("资料库被其他白板占用")?
-                .saved()
-        }
-    }
-    fn file(&self, id: &str) -> Result<SavedFile> {
-        self.files()?
-            .into_iter()
-            .find(|f| f.id == id)
-            .context("资料未保存或已移除")
-    }
     fn image(&self, id: &str) -> Result<(String, Vec<u8>)> {
-        if let Some(bytes) = self.images.lock().unwrap().get(id) {
-            return Ok(("image/png".into(), bytes.clone()));
-        }
-        let f = self.file(id)?;
-        ensure!(
-            matches!(f.content_type.as_str(), "image/png" | "image/jpeg"),
-            "资料类型不是图片"
-        );
-        Ok((f.content_type, std::fs::read(f.path)?))
+        let bytes = self
+            .images
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .context("板书图片不存在")?;
+        Ok(("image/png".into(), bytes))
     }
+
+    fn cloud_file(&self, args: &Value, insert: bool) -> Result<Value> {
+        let binding = args["binding"].as_str().context("请先登录")?;
+        let file = self
+            .cloud
+            .read(args["id"].as_str().context("请选择文件")?, binding)?;
+        let ext = std::path::Path::new(&file.name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if file.mime.starts_with("image/")
+            || matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+            )
+        {
+            let reader =
+                image::ImageReader::new(std::io::Cursor::new(&file.bytes)).with_guessed_format()?;
+            let (w, h) = reader.into_dimensions()?;
+            ensure!(u64::from(w) * u64::from(h) <= 32_000_000, "图片尺寸过大");
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::load_from_memory(&file.bytes)?.write_to(&mut png, image::ImageFormat::Png)?;
+            let current = self.cloud.call("cloudStatus", &Value::Null)?;
+            ensure!(current["binding"] == binding, "课堂账号已退出");
+            if insert {
+                let asset = uuid::Uuid::new_v4().to_string();
+                self.images
+                    .lock()
+                    .unwrap()
+                    .insert(asset.clone(), png.into_inner());
+                return Ok(json!({"asset":asset}));
+            }
+            return Ok(
+                json!({"kind":"image","src":format!("data:image/png;base64,{}",STANDARD.encode(png.into_inner()))}),
+            );
+        }
+        ensure!(!insert, "请选择图片");
+        if file.mime.starts_with("text/")
+            || matches!(ext.as_str(), "txt" | "md" | "htm" | "html" | "csv")
+        {
+            let html = file.mime.starts_with("text/html") || matches!(ext.as_str(), "htm" | "html");
+            return Ok(
+                json!({"kind":if html {"html"}else{"text"},"text":String::from_utf8_lossy(&file.bytes)}),
+            );
+        }
+        let extension = match ext.as_str() {
+            "pdf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "odp" | "ods"
+            | "mp3" | "mp4" | "wav" | "webm" => ext.as_str(),
+            _ if file.mime == "application/pdf" => "pdf",
+            _ => bail!("此格式可用「另存为」下载原件"),
+        };
+        let mut active = self.downloads.lock().unwrap();
+        ensure!(
+            self.cloud.call("cloudStatus", &Value::Null)?["binding"] == binding,
+            "课堂账号已退出"
+        );
+        if active.as_ref().is_none_or(|(id, _)| id != binding) {
+            *active = Some((
+                binding.to_owned(),
+                tempfile::Builder::new()
+                    .prefix("OlaWhiteboard-")
+                    .tempdir()?,
+            ));
+        }
+        let path = active.as_ref().unwrap().1.path().join(format!(
+            "{}.{}",
+            uuid::Uuid::new_v4(),
+            extension
+        ));
+        std::fs::write(&path, file.bytes)?;
+        open::that(&path).context("无法打开文件，请检查是否安装了对应的查看器")?;
+        Ok(json!({"kind":"external"}))
+    }
+
     fn resource(&self, path: &str) -> (u16, String, Cow<'static, [u8]>) {
         match path {
             "/" | "/index.html" => (200, "text/html; charset=utf-8".into(), Cow::Borrowed(INDEX)),
+            "/cloud-ui.js" => (
+                200,
+                "text/javascript; charset=utf-8".into(),
+                Cow::Borrowed(include_bytes!("../data/classroom/cloud-ui.js")),
+            ),
             "/board.js" => (
                 200,
                 "text/javascript; charset=utf-8".into(),
@@ -109,103 +174,73 @@ impl Host {
             },
         }
     }
-    /// Prefer the interface used by the default route over virtual adapters. UDP connect selects a route without sending a packet.
-    fn addresses(port: u16) -> Vec<String> {
-        let preferred = std::net::UdpSocket::bind("0.0.0.0:0").ok().and_then(|s| {
-            s.connect("192.0.2.1:9").ok()?;
-            Some(s.local_addr().ok()?.ip())
-        });
-        let mut ips: Vec<_> = if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|a| match a.ip() {
-                std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some(ip),
-                _ => None,
-            })
-            .collect();
-        ips.sort_by_key(|ip| {
-            (
-                Some(std::net::IpAddr::V4(*ip)) != preferred,
-                ip.is_link_local(),
-                *ip,
-            )
-        });
-        ips.dedup();
-        ips.into_iter().map(|ip| format!("{ip}:{port}")).collect()
-    }
-
     fn call(&self, action: &str, args: &Value) -> Result<Value> {
-        let link = || self.link.as_ref().context("局域网接收服务未启动");
         let asset = || args["id"].as_str().context("缺少资料编号");
         match action {
-            "state"=>{
-                let (peers,pending)=self.link.as_ref().map(|s|{
-                    let p=s.pairings.lock().unwrap(); (p.online(),p.pending())
-                }).unwrap_or_default();
-                Ok(json!({"online":self.link.is_some(),"revision":self.link.as_ref().map_or(0,|s|s.received.load(Ordering::Relaxed)),"peers":peers,"pending":pending}))
-            }
-            "files"=>Ok(Value::Array(self.files()?.into_iter().map(|f|{
-                let (ty,kind)=match f.content_type.as_str() {"image/png"|"image/jpeg"=>("image","image"),"text/html"=>("doc","html"),_=>("doc","pdf")};
-                json!({"id":f.id,"name":f.display_name,"sender":f.sender_name,"senderId":f.sender_id,"savedAt":f.saved_at,"type":ty,"kind":kind})
-            }).collect())),
-            "connection"=>{
-                let l=link()?;
-                Ok(json!({"name":l.name,"fingerprint":l.fingerprint,"addresses":Self::addresses(l.port)}))
-            }
-            "invitation"=>{
-                let l=link()?;
-                let addresses=Self::addresses(l.port);
-                let address=addresses.first().context("请将白板连接到教室局域网")?;
-                let invite=l.pairings.lock().unwrap().invite();
-                let fragment=url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("whiteboard","1").append_pair("address",address)
-                    .append_pair("fingerprint",&l.fingerprint).append_pair("invite",&invite).append_pair("name",&l.name).finish();
-                let (size,path)=classroom_link::qr_path(&format!("https://olateacher.amdox.com.cn/mobile/assistant/#{fragment}"))?;
-                Ok(json!({"size":size,"path":path,"id":invite}))
-            }
-            "code"=>Ok(json!(link()?.pairings.lock().unwrap().issue_code())),
-            "decide"=>{
-                let allow=args["allow"].as_bool().context("缺少配对决定")?;
-                ensure!(link()?.pairings.lock().unwrap().decide_request(asset()?,allow),"请求已过期，请让对方重新连接");
+            "cloudRead" => self.cloud_file(args, false),
+            "cloudInsert" => self.cloud_file(args, true),
+            "cloudOpenLogin" => {
+                let url = self.cloud.call("cloudLoginUrl", args)?;
+                open::that(url.as_str().context("授权页已失效")?)?;
                 Ok(Value::Null)
             }
-            "teachingPage"=>{
-                let f=self.file(asset()?)?;
-                ensure!(f.content_type=="text/html","请选择教学网页");
-                Ok(json!(std::fs::read_to_string(f.path)?))
+            "cloudLogout" => {
+                let result = self.cloud.call(action, args);
+                let mut downloads = self.downloads.lock().unwrap();
+                if downloads
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id.as_str()) == args["binding"].as_str())
+                {
+                    downloads.take();
+                }
+                result
             }
-            "openFile"=>{
-                let f=self.file(asset()?)?;
-                ensure!(f.content_type=="application/pdf","请选择 PDF");
-                open::that(f.path)?;Ok(Value::Null)
+            name if name.starts_with("cloud") => self.cloud.call(name, args),
+            "fitInk" => {
+                let strokes: Vec<Vec<[f64; 2]>> = serde_json::from_value(args["strokes"].clone())?;
+                let figures = geometry_fit::recognize_ink(&strokes);
+                Ok(fit_result(
+                    figures,
+                    strokes.first().and_then(|s| s.first()).copied(),
+                ))
             }
-            "fitInk"=>{
-                let strokes:Vec<Vec<[f64;2]>>=serde_json::from_value(args["strokes"].clone())?;
-                let figures=geometry_fit::recognize_ink(&strokes);
-                Ok(fit_result(figures,strokes.first().and_then(|s|s.first()).copied()))
+            "fitImage" => {
+                #[derive(Deserialize)]
+                struct Bounds {
+                    x: f64,
+                    y: f64,
+                    w: f64,
+                    h: f64,
+                }
+                let b: Bounds = serde_json::from_value(args["bounds"].clone())?;
+                let r: Bounds = serde_json::from_value(args["region"].clone())?;
+                let (_, bytes) = self.image(asset()?)?;
+                let bitmap = BitmapImage::from_image_bytes(
+                    &bytes,
+                    Vector2::new(b.x, b.y),
+                    ImageSizeOption::ImposeSize(Vector2::new(b.w, b.h)),
+                )?;
+                let area = Aabb::new(Vector2::new(r.x, r.y), Vector2::new(r.x + r.w, r.y + r.h));
+                Ok(fit_result(bitmap_outline(&bitmap, area), None))
             }
-            "fitImage"=>{
-                #[derive(Deserialize)]struct Bounds{x:f64,y:f64,w:f64,h:f64}
-                let b:Bounds=serde_json::from_value(args["bounds"].clone())?;
-                let r:Bounds=serde_json::from_value(args["region"].clone())?;
-                let (_,bytes)=self.image(asset()?)?;
-                let bitmap=BitmapImage::from_image_bytes(&bytes,Vector2::new(b.x,b.y),ImageSizeOption::ImposeSize(Vector2::new(b.w,b.h)))?;
-                let area=Aabb::new(Vector2::new(r.x,r.y),Vector2::new(r.x+r.w,r.y+r.h));
-                Ok(fit_result(bitmap_outline(&bitmap,area),None))
-            }
-            "save"=>{
-                let _file=self.file_lock.lock().unwrap();
-                let lessons:Vec<Option<String>>=serde_json::from_value(args["lessons"].clone())?;
-                classroom_document::save(&self.doc,&args["scene"],&lessons,&|id|self.image(id).map(|(_,b)|b))?;
+            "save" => {
+                let _file = self.file_lock.lock().unwrap();
+                let lessons: Vec<Option<String>> = serde_json::from_value(args["lessons"].clone())?;
+                classroom_document::save(&self.doc, &args["scene"], &lessons, &|id| {
+                    self.image(id).map(|(_, b)| b)
+                })?;
                 Ok(Value::Null)
             }
-            "open"=>{
-                let _file=self.file_lock.lock().unwrap();
-                if !self.doc.is_file(){return Ok(Value::Null);}
-                let (scene,images)=classroom_document::open(&self.doc)?;
-                self.images.lock().unwrap().extend(images);Ok(scene)
+            "open" => {
+                let _file = self.file_lock.lock().unwrap();
+                if !self.doc.is_file() {
+                    return Ok(Value::Null);
+                }
+                let (scene, images) = classroom_document::open(&self.doc)?;
+                self.images.lock().unwrap().extend(images);
+                Ok(scene)
             }
-            _=>bail!("未知白板操作"),
+            _ => bail!("未知白板操作"),
         }
     }
 }
@@ -352,18 +387,17 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
     {
         toplevel.set_icon_list(&[icon]);
     }
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "欧拉白板".into());
-    let link = Classroom::start(&root, ([0, 0, 0, 0], 42831).into(), name)
-        .map_err(|err| tracing::warn!("classroom receiver: {err}"))
-        .ok();
-    let offline = if link.is_none() {
-        Inbox::open(&root.join("received"), "offline").ok()
-    } else {
-        None
+    // Classroom login and the drive have no dependency on LAN discovery or a listening socket.
+    #[cfg(debug_assertions)]
+    let cloud = match std::env::var("OLA_WHITEBOARD_TEST_ORIGIN") {
+        Ok(value) if value.starts_with("http://127.0.0.1:") => CloudDrive::new(&value)?,
+        _ => CloudDrive::production(),
     };
+    #[cfg(not(debug_assertions))]
+    let cloud = CloudDrive::production();
     let host = Arc::new(Host {
-        link,
-        offline,
+        cloud,
+        downloads: Mutex::default(),
         doc: doc.unwrap_or_else(|| root.join("随堂板书.rnote")),
         images: Mutex::default(),
         file_lock: Mutex::new(()),
@@ -406,6 +440,45 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
             let window = weak_window.clone();
             glib::spawn_future_local(async move {
                 let result = match cmd.action.as_str() {
+                    "cloudSaveAs" => {
+                        async {
+                            let w = window.upgrade().context("白板已关闭")?;
+                            let dialog = gtk4::FileDialog::new();
+                            let name = cmd.args["name"].as_str().unwrap_or("课堂资料");
+                            let safe =
+                                name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                            dialog.set_initial_name(Some(&safe));
+                            let destination = match dialog.save_future(Some(&w)).await {
+                                Ok(file) => file.path().context("请选择本机文件夹")?,
+                                Err(e) if e.matches(gtk4::DialogError::Dismissed) => {
+                                    return Ok(Value::Null);
+                                }
+                                Err(e) => return Err(e.into()),
+                            };
+                            blocking::unblock(move || -> Result<Value> {
+                                use std::io::Write;
+                                let binding = cmd.args["binding"].as_str().context("请先登录")?;
+                                let file = rpc.cloud.read(
+                                    cmd.args["id"].as_str().context("请选择资料")?,
+                                    binding,
+                                )?;
+                                let mut temp = tempfile::NamedTempFile::new_in(
+                                    destination.parent().context("请选择文件夹")?,
+                                )?;
+                                temp.write_all(&file.bytes)?;
+                                temp.flush()?;
+                                ensure!(
+                                    rpc.cloud.call("cloudStatus", &Value::Null)?["binding"]
+                                        == binding,
+                                    "课堂账号已退出"
+                                );
+                                temp.persist(destination)?;
+                                Ok(json!(true))
+                            })
+                            .await
+                        }
+                        .await
+                    }
                     "windowState" | "toggleMaximize" | "fullscreen" => {
                         window.upgrade().context("白板已关闭").map(|w| {
                             match cmd.action.as_str() {

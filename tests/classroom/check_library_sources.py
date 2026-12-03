@@ -1,4 +1,4 @@
-"""Check source isolation and selection after reload against a disposable native board.
+"""Exercise the retained LAN transport with a legacy pairing-enabled whiteboard build.
 
 Run with --cdp http://127.0.0.1:<WebView2 debug port>. Writes three tiny test receipts.
 """

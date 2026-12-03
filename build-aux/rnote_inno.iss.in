@@ -1,15 +1,15 @@
 ﻿; Ola Whiteboard Windows user installer
 #define MyAppName "欧拉白板"
 #define MyAppPublisher "欧拉老师"
-#define MyAppURL "https://github.com/fd-ai-sp/aine-olateacher-display"
+#define MyAppURL "https://olateacher.amdox.com.cn/"
 #define MyAppExeName "OlaWhiteboard.exe"
-#define MyAppAssocName MyAppName + " File"
+#define MyAppAssocName MyAppName + "板书文件"
 #define MyAppAssocExt ".rnote"
 #define MyAppAssocKey "OlaTeacher.Whiteboard.rnote"
 
 #ifdef ClassroomPayload
     ; Compile the verified portable tree directly with ISCC /DClassroomPayload=<absolute directory>.
-    #define MyAppVersion GetFileVersion(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
+    #define MyAppVersion GetVersionNumbersString(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
     #define meson_source_root AddBackslash(SourcePath) + ".."
     #define setup_output ExtractFileDir(ClassroomPayload)
     #define setup_basename "OlaWhiteboard-User-Setup"
@@ -29,13 +29,23 @@
 AppId={{B474C0C7-4DB7-474D-98B7-A7F534D3D995}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-;AppVerName={#MyAppName} {#MyAppVersion}
+AppVerName=欧拉老师 · {#MyAppName} {#MyAppVersion}
+UninstallDisplayName=欧拉白板（欧拉老师）
+VersionInfoVersion={#MyAppVersion}
+VersionInfoTextVersion={#MyAppVersion}
+VersionInfoCompany=欧拉老师
+VersionInfoDescription=欧拉老师 · 欧拉白板安装程序
+VersionInfoProductName=欧拉白板
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={localappdata}\Programs\OlaWhiteboard
-LicenseFile={#meson_source_root}\LICENSE
+InfoBeforeFile={#meson_source_root}\build-aux\installer\开源说明.txt
+DisableWelcomePage=no
+WizardImageFile={#meson_source_root}\build-aux\installer\ola-wizard.bmp
+WizardSmallImageFile={#meson_source_root}\build-aux\installer\ola-wizard-small.bmp
+ShowLanguageDialog=no
 OutputDir={#setup_output}
 OutputBaseFilename={#setup_basename}
 SetupIconFile={#meson_source_root}\crates\rnote-ui\data\icons\rnote.ico
@@ -51,12 +61,29 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "zhcn"; MessagesFile: "{#meson_source_root}\build-aux\installer\ChineseSimplified.isl"
+
+[Messages]
+SetupWindowTitle=欧拉老师 · 欧拉白板安装程序
+WelcomeLabel1=欢迎安装欧拉白板
+WelcomeLabel2=欧拉白板是欧拉老师的课堂板书工具。您可以书写板书、插入几何组件，并登录云盘打开备课资料。%n%n程序将安装到当前 Windows 用户目录。
+WizardInfoBefore=开源软件说明
+InfoBeforeLabel=欧拉白板包含以下开源软件。点击“下一步”继续。
+FinishedHeadingLabel=欧拉白板已安装
+FinishedLabel=您可以从开始菜单或桌面快捷方式打开欧拉白板。
+FinishedLabelNoIcons=您可以从安装目录打开欧拉白板。
+UninstallAppFullTitle=欧拉老师 · 欧拉白板卸载程序
+BeveledLabel=欧拉老师
+
+[CustomMessages]
+OlaDesktopShortcut=创建“欧拉白板”桌面快捷方式
+OlaStart=启动欧拉白板
+OlaCommandPath=将欧拉白板命令行工具加入当前用户的环境变量（重新登录后生效）
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
+Name: "desktopicon"; Description: "{cm:OlaDesktopShortcut}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 #if Defined(MyAppCliExeName)
-    Name: "addtopath"; Description: "Add rnote-cli to PATH (requires logging in again)"; Flags: checkedonce
+    Name: "addtopath"; Description: "{cm:OlaCommandPath}"; Flags: checkedonce
 #endif
 
 [Files]
@@ -114,7 +141,7 @@ Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"
 Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\bin\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\{#MyAppExeName}"; Description: "{cm:OlaStart}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 #if Defined(MyAppCliExeName)

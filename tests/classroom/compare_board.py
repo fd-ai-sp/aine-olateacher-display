@@ -1,6 +1,6 @@
 """Compare a running Windows sample and the approved, independent design on its WebView2 renderer.
 
-Use an isolated sample profile with the three design receipts, the default lesson and no saved board.
+Use an isolated, signed-out classroom profile with the default lesson and no saved board.
 The approved PNGs independently anchor the 1600 x 900 comparison. Other sizes use the responsive HTML.
 """
 import argparse
@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 def capture(page, width, height, destination, label):
     page.set_viewport_size({"width": width, "height": height})
     page.reload(wait_until="load")
-    expect(page.locator(".pill-count")).to_have_text("3")
+    expect(page.locator(".pill-count")).to_have_text("0" if label == "actual" else "3")
     page.evaluate("document.fonts.ready")
     page.locator('button[data-tool="pen"]').click()
     page.locator("#component-library").click()
@@ -66,15 +66,10 @@ def capture(page, width, height, destination, label):
     page.locator("#library").click()
     page.locator("#drawer").wait_for()
     if label == "actual":
-        # The approved multi-PC design sizes the drawer to a quarter screen and places the user above the type tabs.
-        assert page.locator(".item").count() > 0
-        drawer = page.locator("#drawer").bounding_box()
-        assert abs(drawer["width"] - max(354, min(426, width * .253))) <= 1
-        toggle = page.locator("#source-toggle")
-        assert toggle.bounding_box()["y"] < page.locator(".filter").bounding_box()["y"]
-        toggle.click()
-        expect(page.locator(".source-row[aria-pressed=true]")).to_have_count(1)
-        toggle.click()
+        assert abs(page.locator("#drawer").bounding_box()["width"] - max(354, min(426, width * .253))) <= 1
+        expect(page.locator("#drawer")).to_contain_text("我的云盘")
+        expect(page.locator("#drawer").get_by_role("button", name="去登录")).to_be_visible()
+        expect(page.locator("#drawer select, #source-toggle")).to_have_count(0)
     else:
         assert page.locator(".item").count() == 3
         assert page.locator("#drawer").bounding_box()["width"] == 354
@@ -84,7 +79,11 @@ def capture(page, width, height, destination, label):
     page.mouse.move(0, 0)
     page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
     page.screenshot(path=destination / f"{label}-inbox-{width}.png")
-    return changed
+    account_indicators = page.evaluate("""() => ['.pill-count', '.lamp'].map(selector => {
+        const b=document.querySelector(selector).getBoundingClientRect();
+        return [Math.floor(b.left)-1,Math.floor(b.top)-1,Math.ceil(b.right)+1,Math.ceil(b.bottom)+1];
+    })""")
+    return changed, account_indicators
 
 
 def differences(actual, expected, changed=(), channel_tolerance=0):
@@ -118,7 +117,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     html = (args.design / "whiteboard-v1-prototype.html").read_text(encoding="utf-8")
     sizes = [(1600, 900), (1280, 720), (1920, 1080)]
-    changed = {}
+    changed, account_indicators = {}, {}
     with sync_playwright() as api:
         browser = api.chromium.connect_over_cdp(args.cdp)
         page = next(p for ctx in browser.contexts for p in ctx.pages if p.url == "http://classroom.localhost/index.html")
@@ -132,10 +131,12 @@ def main():
         # Keep the same viewport, fonts and compositor for each production/design pair.
         try:
             for width, height in sizes:
-                changed[width] = capture(page, width, height, args.output, "actual")
+                changed[width], account_indicators[width] = capture(page, width, height, args.output, "actual")
                 page.route(url, serve_design)
                 try:
-                    changed[width] += capture(page, width, height, args.output, "design")
+                    catalog, indicators = capture(page, width, height, args.output, "design")
+                    changed[width] += catalog
+                    account_indicators[width] += indicators
                 finally:
                     page.unroute(url, serve_design)
         finally:
@@ -146,14 +147,15 @@ def main():
         for view in ["main", "components"]:
             actual = args.output / f"actual-{view}-{width}.png"
             expected = args.output / f"design-{view}-{width}.png"
-            regions = changed[width] if view == "components" else ()
+            regions = account_indicators[width] + (changed[width] if view == "components" else [])
             count = compare_pixels(actual, expected, regions, args.raster == "windows")
             print(f"{width}x{height} {view}: {count} different RGB pixels")
             if count:
                 errors.append((width, view, count))
             if width == 1600 and args.raster == "windows":
                 reference = args.output / f"original-components-{width}.png" if view == "components" else actual
-                anchor = compare_pixels(reference, args.design / f"whiteboard-v1-{view}.png", (), True)
+                regions = account_indicators[width] if view == "main" else ()
+                anchor = compare_pixels(reference, args.design / f"whiteboard-v1-{view}.png", regions, True)
                 print(f"  approved PNG: {anchor} different pixels")
                 if anchor:
                     errors.append((width, view, anchor))

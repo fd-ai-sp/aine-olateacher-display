@@ -1,4 +1,6 @@
 //! Paired classroom file delivery and its durable local inbox.
+mod cloud;
+pub use cloud::{CloudDrive, DriveFile};
 mod inbox;
 mod pairing;
 mod server;

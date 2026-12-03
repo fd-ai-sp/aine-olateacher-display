@@ -11,7 +11,7 @@ version.workspace = true
 
 [dependencies]
 classroom-link = { path = "../classroom-link" }
-if-addrs = "0.13"
+tempfile.workspace = true
 rnote-compose = { workspace = true }
 rnote-engine = { workspace = true, features = ["ui"] }
 

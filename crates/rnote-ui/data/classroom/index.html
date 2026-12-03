@@ -106,21 +106,18 @@ button:not(:disabled):hover { background-color:#edf3ec }
 .dialog-card .pair-code { letter-spacing:.15em; font-variant-numeric:tabular-nums; color:var(--teal) }
 .resource-panel { width:var(--drawer) }
 :root { --drawer:clamp(354px,25.3vw,426px) }
-.source-heading,.source-toggle,.source-row,.source-status,.pair-room { display:flex;align-items:center }
-.source-heading { justify-content:space-between;gap:10px;margin:18px 0 7px;font-size:16px }
-.source-heading span,.source-detail { color:var(--muted);font-size:14px }
-.source-toggle { width:100%;justify-content:space-between;text-align:left;gap:8px;min-height:45px;padding:6px 13px;font-size:16px;font-weight:650;border:1px solid #94aea2;border-radius:10px }
-.source-toggle[aria-expanded="true"] .icon { transform:rotate(180deg) }
-.source-options { flex:none;padding:5px;margin-top:4px;max-height:min(35vh,310px);overflow:auto;background:var(--chrome);border:1px solid #d6dfd6;border-radius:13px;box-shadow:0 4px 14px #31473518 }
-.source-options:not([hidden]) + .filter { margin-top:16px }
-.source-row { width:100%;gap:12px;text-align:left;min-height:clamp(60px,3.94vw,66px);padding:5px 10px;border-radius:7px }
-.source-row[aria-pressed="true"] { background:#ebf4eb }
-.source-check { color:var(--teal);width:30px;flex:none }
-.source-name { flex:1;min-width:0 } .source-name strong,.source-name small { display:block;overflow-wrap:anywhere }
-.source-name strong { font-size:17px }
-.source-status { gap:7px;font-size:15px;white-space:nowrap }
-.source-status::before { content:"";width:8px;height:8px;border-radius:50%;background:#909991 }
-.source-status.online::before { background:#13845e;box-shadow:0 0 0 3px #16835d13 }
+.drive-nav { display:flex;align-items:center;gap:10px;margin:17px 0 12px;color:var(--ink) }
+.drive-nav strong { flex:1;min-width:0;overflow-wrap:anywhere } .drive-nav button { color:var(--teal);padding:7px 4px }
+.drive-login { padding:20px 0;text-align:center } .drive-login p,.drive-state { color:var(--muted) }
+.cloud-form { display:grid;gap:13px;margin-top:20px }
+.cloud-form label { display:grid;gap:5px;font-size:15px;font-weight:650 }
+.cloud-form input,.cloud-form select { border:1px solid var(--line);background:white;color:var(--ink);border-radius:9px;min-height:45px;padding:8px 11px;font:inherit }
+.cloud-form button { width:100% } .cloud-error { color:#963d28!important;overflow-wrap:anywhere }
+.account-card { margin:24px 0 16px;padding:18px;background:#ebf4ed;border-radius:12px }
+.account-card strong { display:block;font-size:24px } .account-card p { margin:4px 0 0 }
+.cloud-folder { display:flex;align-items:center;gap:10px;text-align:left;width:100%;min-height:49px;color:var(--ink);font:inherit;font-weight:650 }
+.cloud-folder span { overflow-wrap:anywhere } .cloud-text { white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto }
+.pair-room { display:flex;align-items:center }
 .dialog-layer.pair-layer .dialog-card { width:min(462px,100%);padding:20px clamp(18px,4vw,36px) 24px;border-radius:20px;border:1px solid #94afa1;box-shadow:0 5px 17px #172c262a }
 .pair-layer .panel-title h2 { font-size:28px }
 .pair-room { justify-content:center;gap:15px;margin:26px 0;font-size:clamp(19px,2.2vw,26px);text-align:center;font-weight:700;overflow-wrap:anywhere }
@@ -201,7 +198,7 @@ button:not(:disabled):hover { background-color:#edf3ec }
     <span class="brand-name">欧拉白板</span><button id="doc-menu" class="context" aria-label="板书文件" title="板书文件"><span class="compact-caption">八年级数学 · 随堂板书</span><i data-icon="menu"></i></button>
   </div>
   <nav class="top-actions" aria-label="教室与资料">
-    <button class="text-btn network" id="pair" title="课堂连接与配对"><span class="lamp"></span><span>课堂连接</span></button>
+    <button class="text-btn network" id="pair" title="课堂连接"><span class="lamp"></span><span>课堂连接</span></button>
     <button class="text-btn library-btn" id="library" aria-controls="drawer" aria-expanded="false"><i data-icon="folder"></i>资料库 <span class="pill-count">0</span></button>
     <button class="text-btn components-btn" id="component-library" aria-controls="catalog" aria-expanded="false"><i data-icon="components"></i>组件库</button>
     <button class="icon-btn" id="full" aria-label="最大化窗口" title="最大化窗口"><i data-icon="fullscreen"></i></button>
@@ -226,11 +223,9 @@ button:not(:disabled):hover { background-color:#edf3ec }
       </g>
     </svg>
   </section>
-  <aside id="drawer" class="panel resource-panel" aria-label="收到的资料" hidden>
-    <div class="panel-title"><h2>收到的资料</h2><button class="icon-btn" id="drawer-close" aria-label="收起资料库"><i data-icon="x"></i></button></div>
-    <div class="source-heading"><strong>当前用户</strong><span id="peer-count">0 台 PC 已连接</span></div>
-    <button id="source-toggle" class="source-toggle" aria-expanded="false" aria-controls="source-options"><span>暂无连接用户</span><i data-icon="menu"></i></button>
-    <div id="source-options" class="source-options" role="group" aria-label="选择资料来源" hidden></div>
+  <aside id="drawer" class="panel resource-panel" aria-label="我的云盘" hidden>
+    <div class="panel-title"><h2>我的云盘</h2><button class="icon-btn" id="drawer-close" aria-label="收起资料库"><i data-icon="x"></i></button></div>
+    <div class="drive-nav" hidden><button id="cloud-up" type="button">上一级</button><strong id="cloud-folder">全部文件</strong><button id="cloud-refresh" type="button">刷新</button></div>
     <div class="filter" aria-label="资料类型">
       <button data-filter="all" aria-pressed="true">全部</button><button data-filter="image" aria-pressed="false">图片</button><button data-filter="doc" aria-pressed="false">文档</button>
     </div>
@@ -286,6 +281,7 @@ button:not(:disabled):hover { background-color:#edf3ec }
   </div>
   <output id="notice" class="toast" role="status" aria-live="polite" hidden></output>
 </main>
+<script src="/cloud-ui.js"></script>
 <script src="/board.js"></script>
 </body>
 </html>
