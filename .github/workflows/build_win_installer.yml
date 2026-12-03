@@ -33,13 +33,6 @@ jobs:
             }
           }
 
-      - name: Set installer name
-        id: set_installer_name
-        shell: bash
-        run: |
-          echo "name=rnote-win-installer-$(echo ${GITHUB_REF_NAME#v} \
-            | sed -e 's/[^A-Za-z0-9._-]/_/g')-x86_64" >> $GITHUB_OUTPUT
-
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2.33.0
         with:
@@ -65,7 +58,7 @@ jobs:
           just ci=true prerequisites-win
 
       - name: Setup
-        run: just ci=true setup-win-installer '${{ steps.set_installer_name.outputs.name }}'
+        run: just ci=true setup-win-installer
 
       - name: Build
         run: just ci=true build
@@ -77,6 +70,7 @@ jobs:
             --output _mesonbuild/OlaWhiteboard-Windows-x64
 
       - name: Build the single-file portable EXE
+        id: packages
         shell: pwsh
         run: |
           $nsis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
@@ -86,12 +80,17 @@ jobs:
           }
           $payload = (Resolve-Path '_mesonbuild/OlaWhiteboard-Windows-x64').Path
           & $nsis /INPUTCHARSET UTF8 "/DClassroomPayload=$payload" build-aux/classroom_portable.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $info = (Get-Item -LiteralPath "$payload/bin/OlaWhiteboard.exe").VersionInfo
+          $version = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+          "portable=OlaWhiteboard-Portable-x64-v$version.exe" >> $env:GITHUB_OUTPUT
+          "setup=OlaWhiteboard-User-Setup-x64-v$version.exe" >> $env:GITHUB_OUTPUT
 
       - name: Upload portable EXE (workflow artifact)
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ola-whiteboard-portable-x64
-          path: _mesonbuild/OlaWhiteboard-Portable-x64.exe
+          path: _mesonbuild/${{ steps.packages.outputs.portable }}
           if-no-files-found: error
 
       - name: Prepare the offline x64 WebView2 runtime
@@ -120,7 +119,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: rnote-win-installer-artifact
-          path: _mesonbuild/${{ steps.set_installer_name.outputs.name }}.exe
+          path: _mesonbuild/${{ steps.packages.outputs.setup }}
           if-no-files-found: error
 
       - name: Upload Windows packages (release assets)
@@ -129,5 +128,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
-          SETUP_NAME: ${{ steps.set_installer_name.outputs.name }}
-        run: gh release upload $env:RELEASE_TAG "_mesonbuild/${env:SETUP_NAME}.exe" _mesonbuild/OlaWhiteboard-Portable-x64.exe
+          SETUP_NAME: ${{ steps.packages.outputs.setup }}
+          PORTABLE_NAME: ${{ steps.packages.outputs.portable }}
+        run: gh release upload $env:RELEASE_TAG "_mesonbuild/$env:SETUP_NAME" "_mesonbuild/$env:PORTABLE_NAME"

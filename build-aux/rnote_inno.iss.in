@@ -19,7 +19,7 @@
     #define MyAppVersion GetFileVersionString(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
     #define meson_source_root AddBackslash(SourcePath) + ".."
     #define setup_output ExtractFileDir(ClassroomPayload)
-    #define setup_basename "OlaWhiteboard-User-Setup"
+    #define setup_basename "OlaWhiteboard-User-Setup-x64"
 #else
     #define MyAppVersion @APP_VERSION@
     #define build_exe_name @UI_OUTPUT@
@@ -54,7 +54,7 @@ WizardImageFile={#meson_source_root}\build-aux\installer\ola-wizard.bmp
 WizardSmallImageFile={#meson_source_root}\build-aux\installer\ola-wizard-small.bmp
 ShowLanguageDialog=no
 OutputDir={#setup_output}
-OutputBaseFilename={#setup_basename}
+OutputBaseFilename={#setup_basename}-v{#MyAppVersion}
 SetupIconFile={#meson_source_root}\crates\rnote-ui\data\icons\rnote.ico
 UninstallDisplayIcon = {app}\bin\{#MyAppExeName}
 PrivilegesRequired=lowest

@@ -84,6 +84,14 @@ def double_click_caption(page, hwnd):
 
 
 def verify(page, hwnd):
+    # On cold start a maximized WebView must cover the same area as its native input window.
+    if user.IsZoomed(hwnd):
+        client = W.RECT()
+        assert user.GetClientRect(hwnd, ctypes.byref(client))
+        page.wait_for_function("""([w, h]) =>
+            Math.abs(innerWidth * devicePixelRatio - w) <= 2 &&
+            Math.abs(innerHeight * devicePixelRatio - h) <= 2""",
+            arg=[client.right, client.bottom], timeout=5000)
     user.ShowWindow(hwnd, 9)  # SW_RESTORE
     assert user.SetWindowPos(hwnd, None, 100, 100, 1700, 920, 0x14)
     page.wait_for_timeout(300)

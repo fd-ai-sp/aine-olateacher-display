@@ -65,6 +65,12 @@ class CurrentUserSetup(unittest.TestCase):
         self.assertIn(f"version: '{release[1]}'", project)
         self.assertIn("WelcomeLabel1=欢迎安装欧拉白板 {#MyAppVersion}", self.script)
 
+    def test_both_package_filenames_end_in_the_application_version(self):
+        self.assertTrue(self.setup["OutputBaseFilename"].endswith("-v{#MyAppVersion}"))
+        portable = (self.project / "build-aux/classroom_portable.nsi").read_text(encoding="utf-8-sig")
+        default_name = next(line for line in portable.splitlines() if line.startswith("!define /ifndef PortableOutput "))
+        self.assertTrue(default_name.endswith('-v${BoardVersion}.exe"'))
+
     def test_classroom_install_can_coexist_with_upstream_rnote(self):
         self.assertNotIn("14CA6E6F-6384-467B-B139-D6305C0F4431", self.setup["AppId"])
         self.assertIn('"OlaWhiteboard.exe"', self.script)

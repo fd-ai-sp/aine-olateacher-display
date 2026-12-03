@@ -113,7 +113,7 @@ setup-release *MESON_ARGS:
         {{ build_folder }}
 
 # in ucrt64 shell
-setup-win-installer installer_name="rnote-win-installer":
+setup-win-installer installer_name="OlaWhiteboard-User-Setup-x64":
     meson setup \
         --prefix="{{ msys_env_prefix_path }}" \
         -Dprofile=default \

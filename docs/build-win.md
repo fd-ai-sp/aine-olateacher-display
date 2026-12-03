@@ -106,7 +106,7 @@ Open `bin/OlaWhiteboard.exe` inside the extracted package. The classroom WebView
 
 ### Single-file portable EXE
 
-Double-click `OlaWhiteboard-Portable-x64.exe` in a writable folder on 64-bit Windows. The launcher opens the whiteboard using the computer's Microsoft Edge WebView2 Runtime. If the runtime is missing, the launcher directs the user to the offline installer. The launcher extracts the whiteboard into a temporary directory and removes the session files on exit.
+Double-click `OlaWhiteboard-Portable-x64-v<version>.exe` in a writable folder on 64-bit Windows. The launcher opens the whiteboard using the computer's Microsoft Edge WebView2 Runtime. If the runtime is missing, the launcher directs the user to the offline installer. The launcher extracts the whiteboard into a temporary directory and removes the session files on exit.
 
 Saved boards are in `OlaWhiteboardData\OlaTeacherDisplay` beside the EXE. Each portable folder can open its own window alongside the installed whiteboard. To move saved work to another computer, close the whiteboard and copy the EXE and the entire `OlaWhiteboardData` folder together.
 
@@ -123,7 +123,7 @@ The EXE is written beside the classroom payload directory. The Windows workflow 
 
 The installer runs under the current Windows account and defaults to `%LOCALAPPDATA%\Programs\OlaWhiteboard`. It includes a private x64 WebView2 Fixed Version Runtime in `bin\WebView2`. The installed whiteboard uses that copy, including when launched from a shortcut or a saved board. Installation and local board use work offline. Update the pinned runtime when rebuilding the installer. [Microsoft's Fixed Version distribution instructions](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode)
 
-Download the x64 Fixed Version CAB and extract it with Windows `expand.exe`. Pass the directory containing `msedgewebview2.exe` and the same classroom payload to Inno Setup. The resulting file is `OlaWhiteboard-User-Setup.exe` beside the payload directory. [Microsoft WebView2 downloads](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
+Download the x64 Fixed Version CAB and extract it with Windows `expand.exe`. Pass the directory containing `msedgewebview2.exe` and the same classroom payload to Inno Setup. The resulting file is `OlaWhiteboard-User-Setup-x64-v<version>.exe` beside the payload directory. [Microsoft WebView2 downloads](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
 
 ```powershell
 $payload = (Resolve-Path target/classroom/OlaWhiteboard-P0-Windows-x64).Path

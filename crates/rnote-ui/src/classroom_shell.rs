@@ -28,12 +28,13 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongW, STYLESTRUCT, SetWindowLongW, WM_NCDESTROY, WM_STYLECHANGING,
-            WS_MAXIMIZEBOX,
+            GWL_STYLE, GetWindowLongW, GetWindowRect, SPI_GETWORKAREA, STYLESTRUCT, SWP_NOACTIVATE,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, SystemParametersInfoW,
+            WM_NCDESTROY, WM_STYLECHANGING, WS_MAXIMIZEBOX,
         },
     },
 };
@@ -397,7 +398,57 @@ struct Command {
     args: Value,
 }
 
-fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Result<()> {
+// The splash has a logical size, while its artwork has two pixels per unit for classroom screens.
+fn startup_card() -> gtk4::DrawingArea {
+    let artwork = cairo::ImageSurface::create_from_png(
+        &mut &include_bytes!("../data/classroom/startup.png")[..],
+    )
+    .expect("valid classroom startup artwork");
+    let card = gtk4::DrawingArea::new();
+    card.update_property(&[gtk4::accessible::Property::Label("正在打开欧拉白板")]);
+    card.set_draw_func(move |_, ctx, width, height| {
+        ctx.scale(
+            f64::from(width) / f64::from(artwork.width()),
+            f64::from(height) / f64::from(artwork.height()),
+        );
+        if ctx.set_source_surface(&artwork, 0., 0.).is_ok() {
+            let _ = ctx.paint();
+        }
+    });
+    card
+}
+
+// Match the portable launcher's work-area center across the extraction/application handoff.
+fn center_startup(window: &ApplicationWindow) {
+    let Some(surface) = window.surface().and_downcast::<gdk4_win32::Win32Surface>() else {
+        return;
+    };
+    let mut work = RECT::default();
+    let mut card = RECT::default();
+    unsafe {
+        let hwnd = surface.handle().0 as HWND;
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) != 0
+            && GetWindowRect(hwnd, &mut card) != 0
+        {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                (work.left + work.right - (card.right - card.left)) / 2,
+                (work.top + work.bottom - (card.bottom - card.top)) / 2,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
+fn attach(
+    window: &ApplicationWindow,
+    startup: &ApplicationWindow,
+    root: PathBuf,
+    doc: Option<PathBuf>,
+) -> Result<()> {
     let parent = Parent(
         window
             .surface()
@@ -445,8 +496,24 @@ fn attach(window: &ApplicationWindow, root: PathBuf, doc: Option<PathBuf>) -> Re
     let view: Rc<RefCell<Option<WebView>>> = Rc::default();
     let weak_view = Rc::downgrade(&view);
     let weak_window = window.downgrade();
+    let on_loaded = {
+        let window = weak_window.clone();
+        let startup = startup.downgrade();
+        move |event: wry::PageLoadEvent, url: String| {
+            if matches!(event, wry::PageLoadEvent::Finished)
+                && url == format!("{ORIGIN}/index.html")
+                && let Some(window) = window.upgrade()
+                && let Some(startup) = startup.upgrade()
+                && startup.is_visible()
+            {
+                window.present();
+                startup.close();
+            }
+        }
+    };
     let mut context = WebContext::new(Some(root.join("webview")));
     let web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_on_page_load_handler(on_loaded)
         .with_custom_protocol("classroom".into(), move |_, req| {
             let (status, ty, bytes) = host.resource(req.uri().path());
             wry::http::Response::builder()
@@ -610,7 +677,7 @@ pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
         app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     }
     app.connect_activate(move |app| {
-        if let Some(w) = app.active_window() {
+        if let Some(w) = app.windows().into_iter().find(|w| w.is_visible()) {
             w.present();
             return;
         }
@@ -622,16 +689,44 @@ pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
             .default_height(720)
             .build();
         w.maximize();
-        w.present();
+        gtk4::prelude::WidgetExt::realize(&w);
+        let startup = ApplicationWindow::builder()
+            .application(app)
+            .title("欧拉白板")
+            .decorated(false)
+            .resizable(false)
+            .default_width(540)
+            .default_height(270)
+            .build();
+        startup.set_child(Some(&startup_card()));
+        let board = w.downgrade();
+        startup.connect_close_request(move |_| {
+            if let Some(board) = board.upgrade()
+                && !board.is_visible()
+            {
+                board.close();
+            }
+            glib::Propagation::Proceed
+        });
+        startup.present();
+        center_startup(&startup);
+        let doc = doc.clone();
         let root = glib::user_data_dir().join("OlaTeacherDisplay");
-        if let Err(e) = attach(&w, root, doc.clone()) {
-            let message = gtk4::Label::new(Some(&format!(
-                "打开欧拉白板失败，请检查 Microsoft Edge WebView2 运行时。\n{e}"
-            )));
-            message.set_wrap(true);
-            w.set_child(Some(&message));
-            tracing::error!("classroom window: {e}");
-        }
+        // Let GTK paint the startup card before starting the synchronous WebView2 initialization.
+        glib::idle_add_local_once(move || {
+            if startup.is_visible()
+                && let Err(e) = attach(&w, &startup, root, doc)
+            {
+                let message = gtk4::Label::new(Some(&format!(
+                    "打开欧拉白板失败，请检查 Microsoft Edge WebView2 运行时。\n{e}"
+                )));
+                message.set_wrap(true);
+                w.set_child(Some(&message));
+                w.present();
+                startup.close();
+                tracing::error!("classroom window: {e}");
+            }
+        });
     });
     app.run_with_args::<&str>(&["欧拉白板"])
 }

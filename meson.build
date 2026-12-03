@@ -1,4 +1,4 @@
-project('rnote', ['rust', 'cpp'], version: '1.0.0', meson_version: '>= 1.0')
+project('rnote', ['rust', 'cpp'], version: '1.1.0', meson_version: '>= 1.0')
 # add a patch suffix for alpha or beta versions in format '-<alpha|beta>.<x>'.
 patch = ''
 
@@ -231,7 +231,7 @@ if build_ui == true
     # Windows installer
     message('Configuring Inno-Setup installer script file')
 
-    installer_output = win_installer_name + '.exe'
+    installer_output = win_installer_name + '-v' + version + '.exe'
 
     inno_script_conf = configuration_data()
     inno_script_conf.set_quoted('MESON_SOURCE_ROOT', meson.project_source_root())
