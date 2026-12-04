@@ -115,8 +115,8 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     crate::setup_gresources().unwrap();
     let app = RnApp::new();
     app.register(gio::Cancellable::NONE).unwrap();
-    if std::env::var_os("OLA_TEST_NATIVE_STARTER").is_some() {
-        exercise_starter_board(&app);
+    if std::env::var_os("OLA_TEST_NATIVE_STARTUP").is_some() {
+        exercise_startup(&app);
         return;
     }
     let window = RnAppWindow::new(app.upcast_ref());
@@ -381,59 +381,53 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn exercise_starter_board(app: &RnApp) {
-    use rnote_engine::strokes::Stroke;
-
+fn exercise_startup(app: &RnApp) {
     app.activate();
-    let active = || app.active_window().and_downcast::<RnAppWindow>();
-    let window = wait_for(active);
-    let initial = window.active_tab_canvas().unwrap();
-    let snapshot = wait_for(|| {
-        let snapshot = initial.engine_ref().take_snapshot();
-        (!snapshot.stroke_components.is_empty()).then_some(snapshot)
-    });
-    assert_eq!(window.n_tabs_open(), 1);
-    assert_eq!(
-        snapshot.document.height,
-        snapshot.document.config.format.height()
-    );
-    assert_eq!(
-        snapshot
-            .stroke_components
-            .values()
-            .filter(|stroke| matches!(stroke.as_ref(), Stroke::BrushStroke(_)))
-            .count(),
-        3
-    );
-    assert!(snapshot.stroke_components.values().any(|stroke| matches!(
-        stroke.as_ref(),
-        Stroke::VectorImage(art) if art.svg_data.contains("三角形的内角和")
-            && art.svg_data.contains("55°") && art.svg_data.contains("= 60°")
-    )));
-    assert!(!initial.empty());
-    assert!(!initial.unsaved_changes());
-    assert!(initial.output_file().is_none());
-    let viewport = snapshot.camera.viewport();
-    assert!(
-        viewport.maxs.x >= 1090. && viewport.maxs.y >= 478.,
-        "the triangle and its solution should fit on the opening canvas"
-    );
-    capture_preview(&window, "native-classroom-starter-board.png");
-
-    gio::prelude::ActionGroupExt::activate_action(&window, "new-doc", None);
-    let blank = wait_for(|| {
-        window
-            .active_tab_canvas()
-            .filter(|canvas| canvas != &initial)
-    });
-    assert!(blank.empty());
-    assert!(
-        blank
-            .engine_ref()
-            .take_snapshot()
-            .stroke_components
-            .is_empty()
-    );
+    let window = wait_for(|| app.active_window().and_downcast::<RnAppWindow>());
+    if let Some(path) = std::env::var_os("OLA_TEST_NATIVE_REOPEN_PATH") {
+        let expected = gio::File::for_path(path);
+        let restored = wait_for(|| {
+            window.active_tab_canvas().filter(|canvas| {
+                canvas
+                    .output_file()
+                    .is_some_and(|file| file.equal(&expected))
+            })
+        });
+        assert!(
+            !restored
+                .engine_ref()
+                .take_snapshot()
+                .stroke_components
+                .is_empty()
+        );
+        assert!(!restored.unsaved_changes());
+    } else {
+        // Run work queued by activation before checking that startup leaves the canvas empty.
+        wait_for(|| {
+            window
+                .active_tab_canvas()
+                .filter(|canvas| canvas.is_mapped())
+        });
+        glib::MainContext::default()
+            .block_on(glib::timeout_future(std::time::Duration::from_millis(750)));
+        let blank = window.active_tab_canvas().unwrap();
+        assert!(
+            blank
+                .engine_ref()
+                .take_snapshot()
+                .stroke_components
+                .is_empty(),
+            "startup with isolated empty app data must open a blank whiteboard"
+        );
+        assert!(blank.empty());
+        assert!(!blank.unsaved_changes());
+        assert!(blank.output_file().is_none());
+        assert_eq!(
+            blank.engine_ref().camera.total_zoom(),
+            rnote_engine::Camera::ZOOM_DEFAULT
+        );
+        capture_preview(&window, "native-classroom-blank-startup.png");
+    }
     assert_eq!(window.n_tabs_open(), 1);
     window.close();
     iterate();
