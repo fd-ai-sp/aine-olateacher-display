@@ -10,7 +10,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-from check_cloud_login import Cloud, TENANT, USERS, WHITEBOARDS
+from check_cloud_login import Cloud, FOLDER, TENANT, USERS, WHITEBOARDS
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -37,6 +37,11 @@ def start_fixture():
         "mimeType": "application/octet-stream", "fileSize": len(content),
         "fileUrl": file_url, "updatedAt": "2026-12-04T08:00:00Z",
     }]
+    server.whiteboard_nodes.extend({
+        "id": str(1900000000000000100 + index), "ownerId": USERS["chen"][0], "tenantId": TENANT,
+        "name": f"课堂资料{index:02d}" + ("LongFolderName" * 10 if index == 12 else ""),
+        "nodeType": "folder", "parentId": "", "updatedAt": "2026-12-04T08:00:00Z",
+    } for index in range(1, 13))
     server.fail_next_whiteboard = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -105,10 +110,14 @@ def main():
                 time.sleep(.05)
             approve_from_preview(server, preview, args.scale)
         assert process.wait(timeout=110) == 0, "native GTK test failed"
-        original, copy = server.whiteboard_nodes
-        assert original["name"] == "云盘三角形.rnote"
-        assert copy["name"] == "菜单另存测试.olabn", copy["name"]
-        assert copy["parentId"] == WHITEBOARDS and copy["id"] != original["id"]
+        boards = [node for node in server.whiteboard_nodes if node["nodeType"] == "file"]
+        assert len({node["id"] for node in boards}) == 4
+        assert {node["name"]: node["parentId"] for node in boards} == {
+            "云盘三角形.rnote": "",
+            "菜单另存测试.olabn": WHITEBOARDS,
+            "当前目录另存测试.olabn": FOLDER,
+            "默认目录另存测试.olabn": WHITEBOARDS,
+        }
     finally:
         if process.poll() is None:
             process.terminate()

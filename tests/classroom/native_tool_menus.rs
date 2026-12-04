@@ -223,10 +223,11 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         return;
     }
     if std::env::var_os("OLA_TEST_NATIVE_CLOUD").is_some() {
+        let more_size = measure_more(&window);
         if std::env::var_os("OLA_TEST_NATIVE_PASSWORD").is_some() {
             exercise_password_login(&window);
         }
-        exercise_cloud_board(&window);
+        exercise_cloud_board(&window, more_size);
         window.close();
         iterate();
         return;
@@ -1267,7 +1268,81 @@ fn exercise_password_login(window: &RnAppWindow) {
     });
 }
 
-fn exercise_cloud_board(window: &RnAppWindow) {
+fn measure_more(window: &RnAppWindow) -> (i32, i32) {
+    let menu = open_more(window);
+    let size = wait_for(|| {
+        let library = find_button(&menu, "资料库")?;
+        (library.is_mapped() && menu.width() > 0 && menu.height() > 0)
+            .then(|| (menu.width(), menu.height()))
+    });
+    named(window, "ola-more-trigger").emit_clicked();
+    iterate();
+    size
+}
+
+fn verify_drive_layout(window: &RnAppWindow, more: (i32, i32), touch_height: f32) -> gtk::Box {
+    let panel = wait_for(|| {
+        widgets(window).into_iter().find_map(|widget| {
+            (widget.has_css_class("ola-drive") && widget.is_mapped() && widget.width() > 0)
+                .then(|| widget.downcast::<gtk::Box>().unwrap())
+        })
+    });
+    let scroll = widgets(&panel)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        .unwrap();
+    let adjustment = scroll.vadjustment();
+    wait_for(|| (adjustment.upper() > adjustment.page_size() + 100.).then_some(()));
+    let bounds = panel.compute_bounds(window).unwrap();
+    let anchor = named(window, "ola-more-trigger")
+        .compute_bounds(window)
+        .unwrap();
+    let bottom_gap = anchor.y() - (bounds.y() + bounds.height());
+    assert!(
+        (0. ..=20.).contains(&bottom_gap)
+            && (bounds.x() + bounds.width() * 0.5 - (anchor.x() + anchor.width() * 0.5)).abs()
+                <= 20.,
+        "cloud drive {bounds:?} must be anchored just above More {anchor:?}"
+    );
+    assert!(
+        panel.width() <= more.0 + 100 && panel.height() <= more.1 + 110,
+        "cloud drive is {}×{} and More is {}×{}",
+        panel.width(),
+        panel.height(),
+        more.0,
+        more.1
+    );
+    assert_eq!(window.overlays().toast_overlay().margin_end(), 0);
+
+    let save =
+        ["另存到当前目录", "另存到默认目录"].map(|label| find_button(&panel, label).unwrap());
+    let close = find_button(&panel, "收起").unwrap();
+    let save_bounds = save
+        .each_ref()
+        .map(|button| button.compute_bounds(&panel).unwrap());
+    let close_bounds = close.compute_bounds(&panel).unwrap();
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    iterate();
+    assert!(adjustment.value() > 0.);
+    for (button, before) in save.iter().zip(save_bounds) {
+        assert_eq!(button.compute_bounds(&panel).unwrap(), before);
+        assert!(before.height() >= touch_height && before.y() + before.height() <= bounds.height());
+    }
+    assert_eq!(close.compute_bounds(&panel).unwrap(), close_bounds);
+    assert!(close_bounds.height() >= touch_height && close_bounds.y() >= 0.);
+    adjustment.set_value(0.);
+    iterate();
+    println!(
+        "Drive {}×{}, More {}×{}, gap {bottom_gap}",
+        panel.width(),
+        panel.height(),
+        more.0,
+        more.1
+    );
+    panel
+}
+
+fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
     let visible_dialog = || AdwApplicationWindowExt::visible_dialog(window);
     window.set_autosave(false);
     let root =
@@ -1303,6 +1378,38 @@ fn exercise_cloud_board(window: &RnAppWindow) {
             .then_some(dialog)
     });
     press(&account, "打开我的云盘");
+    let compact = verify_drive_layout(window, more_size, 40.);
+    capture_preview_at_scale(window, "native-cloud-panel-43.png", scale as f32);
+    press(&compact, "收起");
+    wait_for(|| (!compact.is_mapped()).then_some(()));
+
+    let menu = open_more(window);
+    wait_for(|| find_button(&menu, "资料库").filter(|button| button.is_mapped()));
+    press(&menu, "触屏与视图");
+    press(&menu, "56 寸");
+    named(window, "ola-more-trigger").emit_clicked();
+    let surface = gtk::prelude::NativeExt::surface(window).unwrap();
+    let monitor = surface
+        .display()
+        .monitor_at_surface(&surface)
+        .unwrap()
+        .geometry();
+    window.fullscreen();
+    wait_for(|| {
+        (window.is_fullscreen()
+            && (surface.width() - monitor.width()).abs() <= 1
+            && (surface.height() - monitor.height()).abs() <= 1)
+            .then_some(())
+    });
+    let more_size = measure_more(window);
+    press(&open_more(window), "资料库");
+    let large = verify_drive_layout(window, more_size, 48.);
+    capture_preview_at_scale(window, "native-cloud-panel-56.png", scale as f32);
+    let menu = open_more(window);
+    assert!(!large.is_mapped());
+    wait_for(|| find_button(&menu, "资料库").filter(|button| button.is_mapped()));
+    press(&menu, "资料库");
+    verify_drive_layout(window, more_size, 48.);
 
     let drive_row = |title: &str| {
         wait_for(|| {
@@ -1371,7 +1478,27 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     assert!(imported.output_file().is_none());
 
     press(&open_more(window), "资料库");
+    let drive = verify_drive_layout(window, more_size, 48.);
+    press(&drive_row("备课资料"), "进入");
+    wait_for(|| find_button(&drive, "上一级").filter(|button| button.is_sensitive()));
+    for (button, name) in [
+        ("另存到当前目录", "当前目录另存测试"),
+        ("另存到默认目录", "默认目录另存测试"),
+    ] {
+        press(&drive, button);
+        let dialog = wait_for(|| visible_dialog().filter(|dialog| dialog.title() == "另存到云盘"));
+        let entry = widgets(&dialog)
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
+            .unwrap();
+        entry.set_text(name);
+        press(&dialog, "保存");
+        wait_for(|| find_button(&drive, button).filter(|button| button.is_sensitive()));
+    }
+    drive_row("当前目录另存测试.olabn");
+    press(&drive, "上一级");
     press(&drive_row("我的白板"), "进入");
+    drive_row("默认目录另存测试.olabn");
     press(&drive_row("菜单另存测试.olabn"), "打开");
     let reopened = wait_for(|| {
         window

@@ -1,8 +1,4 @@
-use super::{
-    classroom,
-    classroom_chrome::{Drawer, icon},
-    classroom_cloud, classroom_login,
-};
+use super::{classroom, classroom_chrome::icon, classroom_cloud, classroom_login};
 use crate::RnAppWindow;
 use adw::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -63,10 +59,10 @@ pub(super) struct DockMenus {
     owner: glib::WeakRef<gtk::Button>,
     more: glib::WeakRef<gtk::Button>,
     popup: gtk::Box,
+    contents: gtk::Stack,
     body: gtk::Box,
     tip: gtk::DrawingArea,
     tip_x: Cell<f64>,
-    page: Cell<Option<Page>>,
     connected: Cell<bool>,
     drive_count: Cell<usize>,
 }
@@ -105,7 +101,12 @@ impl DockMenus {
             .child(&body)
             .build();
         scroll.add_css_class("ola-popup-card");
-        popup.append(&scroll);
+        let contents = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        contents.add_named(&scroll, Some("tools"));
+        popup.append(&contents);
         let tip = gtk::DrawingArea::builder()
             .content_height(8)
             .hexpand(true)
@@ -117,10 +118,10 @@ impl DockMenus {
             owner: glib::WeakRef::new(),
             more: glib::WeakRef::new(),
             popup,
+            contents,
             body,
             tip,
             tip_x: Cell::new(0.),
-            page: Cell::new(None),
             connected: Cell::new(false),
             drive_count: Cell::new(0),
         });
@@ -134,9 +135,12 @@ impl DockMenus {
             let (Some(menus), Some(window)) = (weak.upgrade(), parent.upgrade()) else {
                 return;
             };
-            let Some(owner) = menus.owner.upgrade().filter(|_| menus.page.get().is_some()) else {
+            let Some(owner) = menus.owner.upgrade().filter(|_| menus.popup.is_visible()) else {
                 return;
             };
+            if AdwApplicationWindowExt::visible_dialog(&window).is_some() {
+                return;
+            }
             let keep = window
                 .pick(x, y, gtk::PickFlags::DEFAULT)
                 .is_some_and(|widget| {
@@ -157,7 +161,10 @@ impl DockMenus {
             let weak = Rc::downgrade(&menus);
             escape.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape
-                    && let Some(menus) = weak.upgrade().filter(|m| m.page.get().is_some())
+                    && let Some(menus) = weak.upgrade().filter(|menus| menus.popup.is_visible())
+                    && menus.window.upgrade().is_some_and(|window| {
+                        AdwApplicationWindowExt::visible_dialog(&window).is_none()
+                    })
                 {
                     menus.close(true);
                     glib::Propagation::Stop
@@ -238,7 +245,10 @@ impl DockMenus {
     }
 
     fn toggle(self: &Rc<Self>, anchor: &gtk::Button, page: Page) {
-        if self.page.get().is_some() && self.owner.upgrade().as_ref() == Some(anchor) {
+        if self.popup.is_visible()
+            && self.owner.upgrade().as_ref() == Some(anchor)
+            && self.contents.child_by_name("drive").is_none()
+        {
             self.close(true);
             return;
         }
@@ -251,6 +261,24 @@ impl DockMenus {
         }
     }
 
+    pub(super) fn open_drive(&self, body: &gtk::Box) -> bool {
+        let Some(anchor) = self.more.upgrade() else {
+            return false;
+        };
+        self.close(false);
+        self.owner.set(Some(&anchor));
+        self.contents.add_named(body, Some("drive"));
+        self.contents.set_visible_child(body);
+        self.popup.set_visible(true);
+        true
+    }
+
+    pub(super) fn close_drive(&self) {
+        if self.contents.child_by_name("drive").is_some() {
+            self.close(true);
+        }
+    }
+
     fn open(self: &Rc<Self>, anchor: &gtk::Button, page: Page) {
         if let Some(window) = self.window.upgrade()
             && let Some(chrome) = super::classroom::chrome(&window)
@@ -259,17 +287,21 @@ impl DockMenus {
         }
         self.close(false);
         self.owner.set(Some(anchor));
+        self.contents.set_visible_child_name("tools");
         self.show(page);
         self.popup.set_visible(true);
     }
 
     fn close(&self, focus: bool) {
-        self.page.set(None);
         if focus && let Some(owner) = self.owner.upgrade() {
             owner.grab_focus();
         }
         self.owner.set(None::<&gtk::Button>);
         self.popup.set_visible(false);
+        // Detaching the drive stops the session listening for its buttons and network results.
+        if let Some(drive) = self.contents.child_by_name("drive") {
+            self.contents.remove(&drive);
+        }
     }
 
     fn show(self: &Rc<Self>, page: Page) {
@@ -277,7 +309,6 @@ impl DockMenus {
             return;
         };
         tracing::info!(menu = ?page, "Opening whiteboard tool menu");
-        self.page.set(Some(page));
         super::classroom_chrome::clear(&self.body);
         match page {
             Page::Select => self.selection(&window),
@@ -768,7 +799,7 @@ impl DockMenus {
         ));
 
         self.section("课堂资源");
-        let active_drawer = classroom::chrome(window).and_then(|chrome| chrome.active_drawer());
+        let catalog_open = classroom::chrome(window).is_some_and(|chrome| chrome.catalog_is_open());
         let connected = self.connected.get();
         let connection = self.tile("课堂连接", "ola:monitor", connected, |menus, window| {
             menus.close(true);
@@ -779,18 +810,10 @@ impl DockMenus {
         } else {
             "课堂连接（未连接）"
         }));
-        let drive = self.tile(
-            "资料库",
-            "ola:folder",
-            active_drawer == Some(Drawer::Drive),
-            |menus, window| {
-                menus.close(true);
-                if !classroom::chrome(window).is_some_and(|chrome| chrome.close_kind(Drawer::Drive))
-                {
-                    classroom_cloud::show_drive(window);
-                }
-            },
-        );
+        let drive = self.tile("资料库", "ola:folder", false, |menus, window| {
+            menus.close(true);
+            classroom_cloud::show_drive(window);
+        });
         let count = self.drive_count.get();
         if count > 0
             && let Some(content) = drive.child().and_downcast::<gtk::Box>()
@@ -803,7 +826,7 @@ impl DockMenus {
         let catalog = self.tile(
             "组件库",
             "ola:components",
-            active_drawer == Some(Drawer::Catalog),
+            catalog_open,
             |menus, window| {
                 menus.close(true);
                 classroom::show_catalog(window);

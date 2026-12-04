@@ -283,50 +283,58 @@
 }
 .ola-exit-card button.ola-exit-save:hover { background: #104b3d; }
 
-.ola-drive-nav, .ola-drive-filters, .ola-drive-footer, .ola-drive-status { margin: 0 18px; }
-.ola-drive-nav > label { font-size: 15px; font-weight: 700; }
-.ola-drive-nav > button, .ola-drive-footer > button {
-  min-height: 38px;
-  padding: 0 5px;
-  color: @ola-teal;
-  font-size: 14px;
+.ola-drive { min-width: 328px; }
+.ola-large-screen .ola-drive { min-width: 348px; }
+.ola-drive .ola-drawer-heading { margin: 0 2px; }
+.ola-drive .ola-panel-title { font-size: 19px; }
+.ola-drive .ola-drawer-heading button.ola-icon-button { min-width: 42px; }
+.ola-drive-nav, .ola-drive-filters, .ola-drive-footer, .ola-drive-status { margin: 0 3px; }
+.ola-drive-nav > label { font-size: 14px; font-weight: 700; }
+.ola-drive .ola-drive-nav > button, .ola-drive .ola-drive-footer > button {
+  padding: 0 6px;
 }
 .ola-drive-filters {
   background: #edf0e9;
-  padding: 3px;
-  border-radius: 12px;
+  padding: 2px;
+  border-radius: 10px;
 }
 .ola-drive-filters > button {
-  min-height: 44px;
-  border-radius: 9px;
+  min-height: 40px;
+  border-radius: 8px;
   font-weight: 550;
   font-size: 14px;
   color: @ola-muted;
 }
 .ola-drive-filters > button:checked { background: white; color: @ola-teal; font-weight: 700; }
-.ola-drive-list { background: transparent; color: @ola-ink; margin: 5px 18px 8px; }
+.ola-drive-list { background: transparent; color: @ola-ink; margin: 0 4px; }
 .ola-drive-list > row { padding: 0; background: transparent; }
-.ola-drive-file { padding: 9px 0 11px; border-bottom: 1px solid #e1e7dd; }
+.ola-drive-file { padding: 4px 0; border-bottom: 1px solid #e1e7dd; }
 .ola-drive-file > box { margin: 0; }
 .ola-drive-file-icon {
   background: #e5f1e6;
   color: #24694c;
-  min-width: 42px;
-  min-height: 44px;
-  border-radius: 10px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 8px;
 }
 .ola-drive-file.document .ola-drive-file-icon { background: #f9e8dc; color: #a2543a; }
-.ola-drive-file-name { font-size: 16px; font-weight: 680; }
+.ola-drive-file-name { font-size: 14px; font-weight: 680; }
 .ola-drive-date, .ola-drive-status { color: @ola-muted; font-size: 12px; }
-.ola-drive-action {
+.ola-mini-pop .ola-drive-action {
   color: @ola-teal;
-  min-height: 41px;
+  min-height: 40px;
   padding: 0 10px;
   border-radius: 9px;
   font-size: 14px;
   font-weight: 650;
 }
-.ola-drive-footer { padding-top: 6px; border-top: 1px solid #dce4d7; }
+.ola-drive-footer { padding-top: 4px; border-top: 1px solid #dce4d7; }
+.ola-mini-pop .ola-drive-footer > button { background: #edf3ec; }
+.ola-mini-pop .ola-drive-footer > button:hover { background: #e0eee3; }
+.ola-large-screen .ola-drive .ola-drive-action,
+.ola-large-screen .ola-drive-filters > button,
+.ola-large-screen .ola-drive .ola-drawer-heading button.ola-icon-button { min-height: 48px; }
+.ola-large-screen .ola-drive .ola-drawer-heading button.ola-icon-button { min-width: 48px; }
 
 .ola-login-card {
   background: @ola-chrome;

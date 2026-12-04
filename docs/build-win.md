@@ -92,6 +92,8 @@ environment provided by MSYS2, so it is not portable.
 
 Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. **更多** groups classroom resources, board files, display options and whiteboard tools. The **触屏与视图** section remembers the **43 寸** or **56 寸** touch target setting. Use **更多 → 底板设置** for paper controls and **框选转几何图** to fit selected ink or a bitmap region. The plus button adds one blank page while the camera stays on the current page.
 
+**更多 → 资料库** opens the cloud drive above the More button. The file list scrolls within the panel, and both save buttons stay along its bottom edge in both touch sizes.
+
 Windows opens the editor fullscreen. The button immediately to the left of Exit restores the window. The board file dialogs start in `OlaWhiteboardData` beside the launched EXE.
 
 The editor updates `OlaWhiteboardData\default.olabn` every two minutes by default and saves the latest changes on exit. Normal startup reopens this board. An explicitly opened `.olabn` or `.rnote` file takes precedence and remains available for manual saves. Earlier board files can be opened manually.

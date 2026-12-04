@@ -1,4 +1,4 @@
-use super::classroom_chrome::{Chrome, Drawer, icon};
+use super::classroom_chrome::{Chrome, icon};
 use super::classroom_exit::{self, BoardChange};
 use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper};
 use adw::{prelude::*, subclass::prelude::ObjectSubclassIsExt};
@@ -269,7 +269,7 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
                 engine.insert_classroom_component(component.0, pos, component_width(engine))
             });
             if let Some(chrome) = chrome(&window) {
-                chrome.close_kind(Drawer::Catalog);
+                chrome.close_catalog();
             }
             true
         }
@@ -327,6 +327,11 @@ pub(super) fn drawer_heading(
         let description = gtk::Label::new(Some(subtitle));
         description.set_xalign(0.);
         description.set_wrap(true);
+        description.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        description.set_max_width_chars(22);
+        description.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        description.set_lines(2);
+        description.set_tooltip_text(Some(subtitle));
         description.add_css_class("ola-muted");
         labels.append(&description);
     }
@@ -335,6 +340,7 @@ pub(super) fn drawer_heading(
     let close = gtk::Button::new();
     close.set_child(Some(&icon("x", 19)));
     close.set_tooltip_text(Some("收起"));
+    close.update_property(&[gtk::accessible::Property::Label("收起")]);
     close.add_css_class("ola-icon-button");
     close.connect_clicked(glib::clone!(
         #[weak]
@@ -351,7 +357,7 @@ pub(super) fn drawer_heading(
 
 pub(super) fn show_catalog(window: &RnAppWindow) {
     let Some(chrome) = chrome(window) else { return };
-    if chrome.close_kind(Drawer::Catalog) {
+    if chrome.close_catalog() {
         return;
     }
     if window.active_tab_canvas().is_none() {
@@ -480,7 +486,7 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
     let width = (window.width() / 3)
         .clamp(380, 540)
         .min(window.width().saturating_sub(26).max(300));
-    chrome.open(window, Drawer::Catalog, width, &body);
+    chrome.open_catalog(window, width, &body);
 }
 
 type CatalogSection = (gtk::Box, Vec<(gtk::FlowBoxChild, String)>);

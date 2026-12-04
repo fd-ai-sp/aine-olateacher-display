@@ -22,12 +22,6 @@ use std::{
     time::Duration,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Drawer {
-    Catalog,
-    Drive,
-}
-
 #[derive(Debug)]
 struct BoardView {
     canvas: glib::WeakRef<RnCanvas>,
@@ -140,7 +134,6 @@ pub(super) struct Chrome {
     canvas_container: adw::ToastOverlay,
     menus: Rc<DockMenus>,
     drawer: gtk::Box,
-    open_drawer: Cell<Option<Drawer>>,
     previous_view: RefCell<Option<BoardView>>,
     candidates: gtk::Box,
     placement: PlacementGhost,
@@ -376,7 +369,6 @@ impl Chrome {
             canvas_container: window.overlays().toast_overlay(),
             menus,
             drawer,
-            open_drawer: Cell::new(None),
             previous_view: RefCell::new(None),
             candidates,
             placement,
@@ -415,10 +407,8 @@ impl Chrome {
         self.menus.set_connected(connected);
     }
 
-    /// A drawer owns one view. Removing the view also cancels its UI event loop.
-    pub(super) fn open(&self, window: &RnAppWindow, kind: Drawer, width: i32, body: &gtk::Box) {
+    pub(super) fn open_catalog(&self, window: &RnAppWindow, width: i32, body: &gtk::Box) {
         self.close();
-        self.open_drawer.set(Some(kind));
         self.drawer.set_width_request(width);
         self.drawer.append(body);
         self.drawer.set_visible(true);
@@ -432,20 +422,37 @@ impl Chrome {
     }
 
     pub(super) fn close(&self) {
-        if self.open_drawer.take().is_some() {
-            clear(&self.drawer);
-            self.drawer.set_visible(false);
-            self.canvas_container.set_margin_end(0);
-            if let Some(previous) = self.previous_view.take()
-                && let Some(canvas) = previous.canvas.upgrade()
-            {
-                let flags = {
-                    let mut engine = canvas.engine_mut();
-                    engine.zoom_w_timeout(previous.zoom) | engine.camera_set_offset(previous.offset)
-                };
-                canvas.emit_handle_widget_flags(flags);
-            }
+        self.close_drive();
+        self.close_catalog();
+    }
+
+    pub(super) fn open_drive(&self, body: &gtk::Box) -> bool {
+        self.close_catalog();
+        self.cancel_placement();
+        self.menus.open_drive(body)
+    }
+
+    pub(super) fn close_drive(&self) {
+        self.menus.close_drive();
+    }
+
+    pub(super) fn close_catalog(&self) -> bool {
+        if !self.catalog_is_open() {
+            return false;
         }
+        clear(&self.drawer);
+        self.drawer.set_visible(false);
+        self.canvas_container.set_margin_end(0);
+        if let Some(previous) = self.previous_view.take()
+            && let Some(canvas) = previous.canvas.upgrade()
+        {
+            let flags = {
+                let mut engine = canvas.engine_mut();
+                engine.zoom_w_timeout(previous.zoom) | engine.camera_set_offset(previous.offset)
+            };
+            canvas.emit_handle_widget_flags(flags);
+        }
+        true
     }
 
     fn fit_board_next_to_drawer(&self, canvas: &RnCanvas, available_width: f64) {
@@ -474,17 +481,8 @@ impl Chrome {
         canvas.emit_handle_widget_flags(flags);
     }
 
-    pub(super) fn close_kind(&self, kind: Drawer) -> bool {
-        if self.open_drawer.get() == Some(kind) {
-            self.close();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn active_drawer(&self) -> Option<Drawer> {
-        self.open_drawer.get()
+    pub(super) fn catalog_is_open(&self) -> bool {
+        self.drawer.is_visible()
     }
 
     pub(super) fn candidates(&self) -> &gtk::Box {
