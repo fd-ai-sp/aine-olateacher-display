@@ -15,9 +15,10 @@ use std::{
 pub(super) fn show_connection(window: &RnAppWindow) {
     let dialog = adw::Dialog::builder()
         .title("课堂连接")
-        .content_width(462)
+        .follows_content_size(true)
         .build();
     let card = gtk::Box::new(gtk::Orientation::Vertical, 13);
+    card.set_width_request(462);
     card.add_css_class("ola-login-card");
     let heading = drawer_heading(window, "课堂连接", None);
     // The same heading style is used on the drawers. This close button only dismisses login.
@@ -163,6 +164,7 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
     label.append(&gtk::Label::new(Some("欧拉老师云盘")));
     body.append(&label);
     let stack = gtk::Stack::new();
+    stack.set_vhomogeneous(false);
     let switcher = gtk::StackSwitcher::new();
     switcher.set_stack(Some(&stack));
     switcher.set_hexpand(true);
@@ -310,36 +312,75 @@ fn qr_image(info: &Value) -> Result<gtk::DrawingArea> {
     Ok(image)
 }
 
+fn login_field(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let label = status_label(title);
+    label.add_css_class("ola-login-field-label");
+    row.append(&label);
+    row.append(field);
+    field
+        .as_ref()
+        .update_property(&[gtk::accessible::Property::Label(title)]);
+    row
+}
+
+fn login_error(status: &gtk::Label, message: &str) {
+    status.add_css_class("error");
+    status.set_text(message);
+}
+
 fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 13);
     body.add_css_class("ola-password-form");
-    let username = gtk::Entry::builder()
-        .max_length(45)
-        .placeholder_text("用户名")
-        .build();
-    let password = gtk::PasswordEntry::builder()
-        .placeholder_text("密码")
-        .build();
+    let username = gtk::Entry::builder().max_length(45).build();
+    let password = gtk::PasswordEntry::new();
     let platforms = gtk::DropDown::from_strings(&[]);
-    platforms.set_visible(false);
+    let platform_field = login_field("所属平台", &platforms);
+    platform_field.set_visible(false);
     let status = status_label("");
+    status.add_css_class("ola-login-status");
+    status.set_visible(false);
+    status.connect_notify_local(Some("label"), |label, _| {
+        label.set_visible(!label.text().is_empty());
+    });
     let submit = gtk::Button::with_label("登录");
-    submit.add_css_class("suggested-action");
-    body.append(&username);
-    body.append(&password);
-    body.append(&platforms);
+    submit.add_css_class("ola-login-submit");
+    body.append(&login_field("用户名", &username));
+    body.append(&login_field("密码", &password));
+    body.append(&platform_field);
     body.append(&status);
     body.append(&submit);
+
+    username.connect_activate(glib::clone!(
+        #[weak]
+        submit,
+        move |_| submit.emit_clicked()
+    ));
+    password.connect_activate(glib::clone!(
+        #[weak]
+        submit,
+        move |_| submit.emit_clicked()
+    ));
 
     let discovered = Rc::new(RefCell::new(Vec::<Value>::new()));
     username.connect_changed(glib::clone!(
         #[weak]
-        platforms,
+        platform_field,
+        #[weak]
+        status,
         #[strong]
         discovered,
         move |_| {
             discovered.borrow_mut().clear();
-            platforms.set_visible(false);
+            platform_field.set_visible(false);
+            status.set_text("");
+        }
+    ));
+    password.connect_changed(glib::clone!(
+        #[weak]
+        status,
+        move |_| {
+            status.set_text("");
         }
     ));
     submit.connect_clicked(glib::clone!(
@@ -350,18 +391,25 @@ fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
         #[weak]
         platforms,
         #[weak]
+        platform_field,
+        #[weak]
         status,
         move |button| {
+            if !button.is_sensitive() {
+                return;
+            }
             if !attempt.ready.get() {
-                status.set_text("连接尚未就绪，请稍后重试或重新连接。");
+                login_error(&status, "连接尚未就绪，请稍后重试或重新连接。");
                 return;
             }
             let user = username.text().trim().to_owned();
             let secret = password.text().to_string();
             if user.is_empty() || secret.is_empty() || secret.len() > 4096 {
-                status.set_text("请填写有效的用户名和密码。");
+                login_error(&status, "请填写有效的用户名和密码。");
                 return;
             }
+            status.remove_css_class("error");
+            status.set_text("");
             let button = button.clone();
             let attempt = attempt.clone();
             let discovered = discovered.clone();
@@ -388,8 +436,8 @@ fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
                         platforms.set_model(Some(&gtk::StringList::new(&labels)));
                         discovered.replace(choices.clone());
                         if choices.len() > 1 {
-                            platforms.set_visible(true);
-                            status.set_text("请选择所属平台，再点登录。");
+                            platform_field.set_visible(true);
+                            platforms.grab_focus();
                             return Ok(());
                         }
                     }
@@ -421,7 +469,7 @@ fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
                     return;
                 }
                 if let Err(error) = outcome {
-                    status.set_text(&error.to_string());
+                    login_error(&status, &error.to_string());
                 }
                 username.set_sensitive(true);
                 password.set_sensitive(true);

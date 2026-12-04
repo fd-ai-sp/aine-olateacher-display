@@ -703,32 +703,24 @@ fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::
     ));
     right.append(&catalog);
 
-    let maximize = icon_button("fullscreen", "最大化窗口", 23);
-    maximize.connect_clicked(glib::clone!(
+    let fullscreen = icon_button("fullscreen", "进入全屏", 23);
+    fullscreen.set_action_name(Some("win.fullscreen"));
+    fullscreen.update_property(&[gtk::accessible::Property::Label("进入全屏")]);
+    window.connect_fullscreened_notify(glib::clone!(
         #[weak]
-        window,
-        move |_| {
-            if window.is_maximized() {
-                window.unmaximize();
-            } else {
-                window.maximize();
-            }
-        }
-    ));
-    window.connect_maximized_notify(glib::clone!(
-        #[weak]
-        maximize,
+        fullscreen,
         move |window| {
-            let (symbol, hint) = if window.is_maximized() {
-                ("restore", "还原窗口")
+            let (symbol, hint) = if window.is_fullscreen() {
+                ("restore", "退出全屏")
             } else {
-                ("fullscreen", "最大化窗口")
+                ("fullscreen", "进入全屏")
             };
-            maximize.set_child(Some(&icon(symbol, 23)));
-            maximize.set_tooltip_text(Some(hint));
+            fullscreen.set_child(Some(&icon(symbol, 23)));
+            fullscreen.set_tooltip_text(Some(hint));
+            fullscreen.update_property(&[gtk::accessible::Property::Label(hint)]);
         }
     ));
-    right.append(&maximize);
+    right.append(&fullscreen);
     header.pack_end(&right);
 
     (connection, drive, catalog, count)

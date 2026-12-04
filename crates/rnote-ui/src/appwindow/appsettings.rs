@@ -457,8 +457,8 @@ impl RnAppWindow {
             .app_settings()
             .ok_or_else(|| anyhow::anyhow!("Settings schema not found."))?;
 
-        {
-            // Appwindow
+        // The monitor-sized fullscreen surface is temporary.
+        if !self.is_fullscreen() {
             app_settings.set_boolean("is-maximized", self.is_maximized())?;
             if !self.is_maximized() {
                 app_settings.set_int("window-width", self.width())?;

@@ -63,6 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--login", choices=("qr", "password"), default="qr")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="The native GTK test command after --")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -79,19 +80,22 @@ def main():
         env["GDK_WIN32_DISABLE_HIDPI"] = "1"
     else:
         env.pop("GDK_WIN32_DISABLE_HIDPI", None)
+    if args.login == "password":
+        env["OLA_TEST_NATIVE_PASSWORD"] = "1"
     # Keep all test settings, drafts and cache data in the disposable directory.
     env.update({key: str(work) for key in ("LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME",
                                           "XDG_CONFIG_HOME", "XDG_DATA_HOME")})
     process = subprocess.Popen(command, env=env, cwd=REPO)
     try:
-        preview = work / "mock-classroom-qr.png"
-        deadline = time.monotonic() + 110
-        while not preview.is_file() or preview.stat().st_size == 0:
-            assert process.poll() is None, "native GTK test exited before showing the login"
-            assert time.monotonic() < deadline, "native GTK test did not show a QR preview"
-            time.sleep(.05)
-        approve_from_preview(server, preview, args.scale)
-        assert process.wait(timeout=60) == 0, "native GTK test failed"
+        if args.login == "qr":
+            preview = work / "mock-classroom-qr.png"
+            deadline = time.monotonic() + 110
+            while not preview.is_file() or preview.stat().st_size == 0:
+                assert process.poll() is None, "native GTK test exited before showing the login"
+                assert time.monotonic() < deadline, "native GTK test did not show a QR preview"
+                time.sleep(.05)
+            approve_from_preview(server, preview, args.scale)
+        assert process.wait(timeout=110) == 0, "native GTK test failed"
     finally:
         if process.poll() is None:
             process.terminate()

@@ -122,11 +122,17 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     iterate();
 
     if std::env::var_os("OLA_TEST_NATIVE_CLOUD").is_some() {
-        exercise_cloud_board(&window);
+        if std::env::var_os("OLA_TEST_NATIVE_PASSWORD").is_some() {
+            exercise_password_login(&window);
+        } else {
+            exercise_cloud_board(&window);
+        }
         window.close();
         iterate();
         return;
     }
+
+    exercise_fullscreen(&window);
 
     let picker = window.overlays().penpicker();
     let select = picker.selector_toggle();
@@ -348,6 +354,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     iterate();
 }
 
+#[track_caller]
 fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     loop {
@@ -361,6 +368,43 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
         );
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
+}
+
+fn exercise_fullscreen(window: &RnAppWindow) {
+    let button = widgets(window)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+        .find(|button| {
+            matches!(
+                button.tooltip_text().as_deref(),
+                Some("最大化窗口" | "进入全屏")
+            )
+        })
+        .expect("the window controls have a fullscreen button");
+    let surface = gtk::prelude::NativeExt::surface(window).unwrap();
+    let original = (surface.width(), surface.height());
+    let screen = surface
+        .display()
+        .monitor_at_surface(&surface)
+        .unwrap()
+        .geometry();
+    button.emit_clicked();
+    wait_for(|| (window.is_fullscreen() || window.is_maximized()).then_some(()));
+    assert!(
+        window.is_fullscreen(),
+        "the header button must cover the full screen"
+    );
+    wait_for(|| {
+        ((surface.width() - screen.width()).abs() <= 1
+            && (surface.height() - screen.height()).abs() <= 1)
+            .then_some(())
+    });
+    assert_eq!(button.tooltip_text().as_deref(), Some("退出全屏"));
+    button.emit_clicked();
+    wait_for(|| {
+        (!window.is_fullscreen() && (surface.width(), surface.height()) == original).then_some(())
+    });
+    assert_eq!(button.tooltip_text().as_deref(), Some("进入全屏"));
 }
 
 fn exercise_single_board(window: &RnAppWindow) {
@@ -491,6 +535,77 @@ fn exercise_single_board(window: &RnAppWindow) {
     assert_eq!(window.n_tabs_open(), 1);
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert!(context.block_on(open(&original)).unwrap().is_some());
+}
+
+fn exercise_password_login(window: &RnAppWindow) {
+    let dialog = || AdwApplicationWindowExt::visible_dialog(window);
+    press(window, "课堂连接");
+    let qr_dialog = wait_for(|| {
+        let current = dialog()?;
+        widgets(&current)
+            .iter()
+            .any(|widget| widget.is::<gtk::LinkButton>() && widget.is_mapped())
+            .then_some(current)
+    });
+    let card = qr_dialog.child().unwrap();
+    let qr_height = wait_for(|| (card.height() >= 500).then_some(card.height()));
+    press(&qr_dialog, "用户名登录");
+    let form = widgets(&qr_dialog);
+    let username = form
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::Entry>())
+        .unwrap();
+    let password = form
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::PasswordEntry>())
+        .unwrap();
+    let label = |text: &str| {
+        widgets(&qr_dialog)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .find(|label| label.label() == text && label.is_mapped())
+    };
+    for (text, field) in [
+        ("用户名", username.upcast_ref::<gtk::Widget>()),
+        ("密码", password.upcast_ref()),
+    ] {
+        let caption = label(text).expect("the login field must have a visible label");
+        let bounds = caption.compute_bounds(&qr_dialog).unwrap();
+        assert!(bounds.y() + bounds.height() <= field.compute_bounds(&qr_dialog).unwrap().y());
+    }
+    wait_for(|| (card.height() <= qr_height - 40).then_some(()));
+    let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
+    capture_preview_at_scale(window, "mock-classroom-username.png", scale as f32);
+
+    username.set_text("li");
+    password.set_text("incorrect");
+    press(&qr_dialog, "登录");
+    let platform = wait_for(|| {
+        widgets(&qr_dialog).into_iter().find_map(|widget| {
+            widget
+                .downcast::<gtk::DropDown>()
+                .ok()
+                .filter(|field| field.is_mapped())
+        })
+    });
+    assert!(label("所属平台").is_some());
+    platform.set_selected(1);
+    press(&qr_dialog, "登录");
+    let denied = "账号、密码或授权无效，请重新确认";
+    wait_for(|| label(denied).map(|_| ()));
+    username.set_text("chen");
+    password.set_text("fixture-only");
+    iterate();
+    assert!(label("所属平台").is_none());
+    assert!(label(denied).is_none());
+    password.emit_by_name::<()>("activate", &[]);
+    wait_for(|| {
+        widgets(&dialog()?)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .any(|label| label.label() == "陈老师" && label.is_mapped())
+            .then_some(())
+    });
 }
 
 fn exercise_cloud_board(window: &RnAppWindow) {
