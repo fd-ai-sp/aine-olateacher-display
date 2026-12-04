@@ -115,12 +115,22 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     crate::setup_gresources().unwrap();
     let app = RnApp::new();
     app.register(gio::Cancellable::NONE).unwrap();
+    if std::env::var_os("OLA_TEST_NATIVE_STARTER").is_some() {
+        exercise_starter_board(&app);
+        return;
+    }
     let window = RnAppWindow::new(app.upcast_ref());
     window.init(true);
     window.set_default_size(1250, 760);
     window.present();
     iterate();
 
+    if std::env::var_os("OLA_TEST_NATIVE_CLEAR_PAGE").is_some() {
+        exercise_clear_page(&window);
+        window.close();
+        iterate();
+        return;
+    }
     if std::env::var_os("OLA_TEST_NATIVE_CLOUD").is_some() {
         if std::env::var_os("OLA_TEST_NATIVE_PASSWORD").is_some() {
             exercise_password_login(&window);
@@ -369,6 +379,128 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
         );
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
+}
+
+fn exercise_starter_board(app: &RnApp) {
+    use rnote_engine::strokes::Stroke;
+
+    app.activate();
+    let active = || app.active_window().and_downcast::<RnAppWindow>();
+    let window = wait_for(active);
+    let initial = window.active_tab_canvas().unwrap();
+    let snapshot = wait_for(|| {
+        let snapshot = initial.engine_ref().take_snapshot();
+        (!snapshot.stroke_components.is_empty()).then_some(snapshot)
+    });
+    assert_eq!(window.n_tabs_open(), 1);
+    assert_eq!(
+        snapshot.document.height,
+        snapshot.document.config.format.height()
+    );
+    assert_eq!(
+        snapshot
+            .stroke_components
+            .values()
+            .filter(|stroke| matches!(stroke.as_ref(), Stroke::BrushStroke(_)))
+            .count(),
+        3
+    );
+    assert!(snapshot.stroke_components.values().any(|stroke| matches!(
+        stroke.as_ref(),
+        Stroke::VectorImage(art) if art.svg_data.contains("三角形的内角和")
+            && art.svg_data.contains("55°") && art.svg_data.contains("= 60°")
+    )));
+    assert!(!initial.empty());
+    assert!(!initial.unsaved_changes());
+    assert!(initial.output_file().is_none());
+    let viewport = snapshot.camera.viewport();
+    assert!(
+        viewport.maxs.x >= 1090. && viewport.maxs.y >= 478.,
+        "the triangle and its solution should fit on the opening canvas"
+    );
+    capture_preview(&window, "native-classroom-starter-board.png");
+
+    gio::prelude::ActionGroupExt::activate_action(&window, "new-doc", None);
+    let blank = wait_for(|| {
+        window
+            .active_tab_canvas()
+            .filter(|canvas| canvas != &initial)
+    });
+    assert!(blank.empty());
+    assert!(
+        blank
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .is_empty()
+    );
+    assert_eq!(window.n_tabs_open(), 1);
+    window.close();
+    iterate();
+}
+
+fn exercise_clear_page(window: &RnAppWindow) {
+    let canvas = window.active_tab_canvas().unwrap();
+    let page_height = canvas.engine_ref().document.config.format.height();
+    let flags = canvas.engine_mut().doc_add_page_fixed_size();
+    canvas.emit_handle_widget_flags(flags);
+    let background = canvas.engine_ref().document.config.background.clone();
+    let insert = |text: &str, y: f64| {
+        window.set_pen_style(PenStyle::Brush);
+        let flags = canvas
+            .engine_mut()
+            .insert_text(text.into(), Some(Vector2::new(80., y)));
+        canvas.emit_handle_widget_flags(flags);
+    };
+    insert("保留第一页", 100.);
+    let keys = || {
+        canvas
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .keys()
+            .collect::<Vec<_>>()
+    };
+    let first_page = keys();
+    insert("清除第二页", page_height + 80.);
+    insert("本页也有多项", page_height + 160.);
+    let both_pages = keys();
+    assert_eq!(both_pages.len(), 3);
+    let flags = canvas
+        .engine_mut()
+        .camera_set_offset(Vector2::new(0., page_height - 8.));
+    canvas.emit_handle_widget_flags(flags);
+    iterate();
+    canvas.set_unsaved_changes(false);
+
+    let picker = window.overlays().penpicker();
+    let eraser = picker.eraser_toggle();
+    eraser.emit_clicked();
+    let popup = popover(&eraser);
+    capture_preview(window, "native-classroom-clear-page.png");
+    press(&popup, "清屏");
+    assert_eq!(keys(), first_page);
+    assert!(canvas.unsaved_changes());
+    assert_eq!(canvas.engine_ref().document.height, 2. * page_height);
+    assert_eq!(
+        canvas.engine_ref().document.config.background.color,
+        background.color
+    );
+    assert_eq!(
+        canvas.engine_ref().document.config.background.pattern,
+        background.pattern
+    );
+
+    eraser.emit_clicked();
+    press(&popover(&eraser), "清屏");
+    assert_eq!(keys(), first_page);
+    picker.undo_button().emit_clicked();
+    iterate();
+    assert_eq!(keys(), both_pages);
+    picker.redo_button().emit_clicked();
+    iterate();
+    assert_eq!(keys(), first_page);
+    canvas.set_unsaved_changes(false);
 }
 
 fn exercise_fullscreen(window: &RnAppWindow) {

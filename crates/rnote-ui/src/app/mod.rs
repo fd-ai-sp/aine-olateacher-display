@@ -71,7 +71,7 @@ mod imp {
             };
             #[cfg(not(windows))]
             let previous_board = None;
-            self.new_appwindow_init_show(previous_board);
+            self.new_appwindow_init_show(previous_board, true);
         }
 
         fn open(&self, files: &[gio::File], hint: &str) {
@@ -93,7 +93,7 @@ mod imp {
                     ));
                 }
             } else {
-                self.new_appwindow_init_show(input_file);
+                self.new_appwindow_init_show(input_file, false);
             }
         }
     }
@@ -140,7 +140,11 @@ mod imp {
         }
 
         /// Initializes and shows a new app window
-        pub(crate) fn new_appwindow_init_show(&self, input_file: Option<gio::File>) {
+        pub(crate) fn new_appwindow_init_show(
+            &self,
+            input_file: Option<gio::File>,
+            allow_starter: bool,
+        ) {
             let appwindow = RnAppWindow::new(self.obj().upcast_ref::<gtk4::Application>());
             appwindow.init(true);
             // create a window group for each app window
@@ -150,6 +154,9 @@ mod imp {
             let window_group = WindowGroup::new();
             window_group.add_window(&appwindow);
 
+            let starter_canvas = (cfg!(windows) && allow_starter && input_file.is_none())
+                .then(|| appwindow.active_tab_canvas())
+                .flatten();
             appwindow.present();
 
             glib::spawn_future_local(clone!(
@@ -160,13 +167,82 @@ mod imp {
                     if let Some(input_file) = input_file {
                         appwindow.open_file_w_dialogs(input_file, None, false).await;
                     }
-                    // Recover drafts, if present.
+                    // Draft recovery takes priority over the bundled example.
                     let drafts = crate::utils::find_drafts();
                     if !drafts.is_empty() {
                         dialogs::dialog_recover_drafts(&appwindow, drafts).await;
+                    } else if let Some(canvas) = starter_canvas {
+                        Self::load_starter_board(&appwindow, &canvas).await;
                     }
                 }
             ));
+        }
+
+        /// Open the original WebView lesson as one native Rnote page, without a save path.
+        async fn load_starter_board(window: &RnAppWindow, canvas: &RnCanvas) {
+            use p2d::math::Vector2;
+            use rnote_engine::{Camera, engine::EngineSnapshot};
+
+            let bytes = include_bytes!("../../data/classroom/triangle-lesson.rnote");
+            let mut snapshot = match EngineSnapshot::load_from_rnote_bytes(bytes.to_vec()).await {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    tracing::error!("Unable to load the classroom starter board: {err:#}");
+                    return;
+                }
+            };
+            let Some(wrapper) = window.active_tab_wrapper() else {
+                return;
+            };
+            if wrapper.canvas() != *canvas {
+                return;
+            }
+
+            let scroller = wrapper.scroller();
+            // Presenting a restored window can complete before GTK allocates the canvas.
+            for _ in 0..16 {
+                if scroller.width() > 0 && scroller.height() > 0 {
+                    break;
+                }
+                glib::timeout_future(std::time::Duration::from_millis(16)).await;
+            }
+            if window.active_tab_canvas().as_ref() != Some(canvas)
+                || !canvas.empty()
+                || canvas.unsaved_changes()
+            {
+                return;
+            }
+            // Fit above the page controls when the responsive layout stacks them over the dock.
+            let width = f64::from(scroller.width());
+            let height = f64::from(scroller.height());
+            if width > 36. && height > 72. {
+                let bottom = if adw::prelude::AdwApplicationWindowExt::current_breakpoint(window)
+                    .is_some()
+                {
+                    128.
+                } else {
+                    52.
+                };
+                let paper = snapshot.document.config.format.size();
+                let area = Vector2::new(width, (height - bottom).max(1.));
+                let zoom = ((area.x - 36.) / paper.x)
+                    .min((area.y - 20.) / paper.y)
+                    .clamp(Camera::ZOOM_MIN, Camera::ZOOM_DEFAULT);
+                snapshot.camera = snapshot
+                    .camera
+                    .with_size(Vector2::new(width, height))
+                    .with_zoom(zoom);
+                let _ = snapshot
+                    .camera
+                    .set_offset((paper * zoom - area) * 0.5, &snapshot.document);
+            }
+            let flags = {
+                let mut engine = canvas.engine_mut();
+                engine.load_snapshot(snapshot)
+                    | engine.set_scale_factor(canvas.scale_factor() as f64)
+            };
+            canvas.set_empty(false);
+            canvas.emit_handle_widget_flags(flags);
         }
 
         pub(crate) fn new_appwindow_init_return_tab(&self) -> adw::TabView {
@@ -225,7 +301,7 @@ impl RnApp {
     }
 
     pub(crate) fn new_appwindow_init_show(&self) {
-        self.imp().new_appwindow_init_show(None);
+        self.imp().new_appwindow_init_show(None, false);
     }
 
     pub(crate) fn new_appwindow_init_return_tab(&self) -> adw::TabView {

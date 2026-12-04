@@ -628,38 +628,45 @@ impl DockMenus {
             .pens_config
             .eraser_config
             .style;
-        self.body.append(&grid(
-            2,
-            [
-                (
-                    "分段擦",
-                    "pen-eraser-split-colliding-strokes-symbolic",
-                    EraserStyle::SplitCollidingStrokes,
-                ),
-                (
-                    "整对象擦",
-                    "pen-eraser-trash-colliding-strokes-symbolic",
-                    EraserStyle::TrashCollidingStrokes,
-                ),
-            ]
-            .into_iter()
-            .map(|(label, symbol, mode)| {
-                self.tile(
-                    label,
-                    symbol,
-                    mode as u32 == style as u32,
-                    move |menus, window| {
-                        window
-                            .engine_config()
-                            .write()
-                            .pens_config
-                            .eraser_config
-                            .style = mode;
-                        menus.close(false);
-                    },
-                )
-            }),
-        ));
+        let modes = [
+            (
+                "分段擦",
+                "pen-eraser-split-colliding-strokes-symbolic",
+                EraserStyle::SplitCollidingStrokes,
+            ),
+            (
+                "整对象擦",
+                "pen-eraser-trash-colliding-strokes-symbolic",
+                EraserStyle::TrashCollidingStrokes,
+            ),
+        ]
+        .into_iter()
+        .map(|(label, symbol, mode)| {
+            self.tile(
+                label,
+                symbol,
+                mode as u32 == style as u32,
+                move |menus, window| {
+                    window
+                        .engine_config()
+                        .write()
+                        .pens_config
+                        .eraser_config
+                        .style = mode;
+                    menus.close(false);
+                },
+            )
+        });
+        let clear = self.tile(
+            "清屏",
+            "edit-clear-all-symbolic",
+            false,
+            |menus, window| {
+                menus.close(true);
+                super::classroom_chrome::clear_current_page(window);
+            },
+        );
+        self.body.append(&grid(3, modes.chain([clear])));
     }
 
     fn color_menu(self: &Rc<Self>, window: &RnAppWindow) {

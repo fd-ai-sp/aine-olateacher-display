@@ -1,6 +1,6 @@
 //! Store the classroom scene and its independently editable Rnote objects in one atomic file.
 use crate::{
-    Engine,
+    Engine, WidgetFlags,
     document::{Background, background::PatternStyle},
     engine::EngineSnapshot,
     fileformats::{FileFormatLoader, FileFormatSaver, rnoteformat::RnoteFile},
@@ -13,13 +13,14 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use p2d::{glamx::DAffine2, math::Vector2};
+use p2d::{bounding_volume::Aabb, glamx::DAffine2, math::Vector2};
 use rnote_compose::{
     Color, Constraints, PenEvent, Style, Transformable,
     builders::{PenPathBuilderType, buildable::BuilderProgress},
     penpath::{Element, PenPath},
     shapes::{
         Arrow, CubicBezier, Ellipse, Line, Polygon, Polyline, QuadraticBezier, Rectangle, Shape,
+        Shapeable,
     },
     style::{
         PressureCurve,
@@ -269,6 +270,40 @@ pub fn classroom_paper() -> Background {
         pattern_color: Color::new(189. / 255., 201. / 255., 183. / 255., 0.55),
         pattern_size: Vector2::splat(22.),
     }
+}
+
+/// Clear a classroom page in one undo step. An object crossing a page break
+/// belongs to the page containing its center.
+pub fn clear_page_content(engine: &mut Engine, page: i32) -> WidgetFlags {
+    let doc = &engine.document;
+    let height = doc.config.format.height().max(1.);
+    let top = doc.y + f64::from(page) * height;
+    let bottom = top + height;
+    let bounds = Aabb::new(
+        Vector2::new(doc.x, top),
+        Vector2::new(doc.x + doc.width, bottom),
+    );
+    let keys: Vec<_> = engine
+        .store
+        .stroke_keys_as_rendered_intersecting_bounds(bounds)
+        .into_iter()
+        .filter(|key| {
+            engine
+                .store
+                .get_stroke_ref(*key)
+                .is_some_and(|stroke| (top..bottom).contains(&stroke.bounds().center().y))
+        })
+        .collect();
+    if keys.is_empty() {
+        return WidgetFlags::default();
+    }
+    engine.store.set_trashed_keys(&keys, true);
+    let mut flags = engine.current_pen_update_state()
+        | engine.record(Instant::now())
+        | engine.update_content_rendering_current_viewport();
+    flags.store_modified = true;
+    flags.redraw = true;
+    flags
 }
 
 /// Older classroom files displayed the themed paper in the shell and stored

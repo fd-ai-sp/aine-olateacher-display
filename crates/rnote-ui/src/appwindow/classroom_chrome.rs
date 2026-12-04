@@ -1031,6 +1031,18 @@ fn page_counts(engine: &Engine) -> (i32, i32) {
     (current.clamp(0, total - 1), total)
 }
 
+pub(super) fn clear_current_page(window: &RnAppWindow) {
+    let Some(canvas) = window.active_tab_canvas() else {
+        return;
+    };
+    let flags = {
+        let mut engine = canvas.engine_mut();
+        let (current, _) = page_counts(&engine);
+        rnote_engine::classroom_document::clear_page_content(&mut engine, current)
+    };
+    canvas.emit_handle_widget_flags(flags);
+}
+
 fn move_page(window: &RnAppWindow, direction: i32) {
     let Some(canvas) = window.active_tab_canvas() else {
         return;
