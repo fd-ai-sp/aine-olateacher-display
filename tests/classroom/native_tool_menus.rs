@@ -34,6 +34,15 @@ fn capture_preview_at_scale(
     name: &str,
     scale: f32,
 ) {
+    capture_native_region(window, name, scale, None);
+}
+
+fn capture_native_region(
+    window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>),
+    name: &str,
+    scale: f32,
+    region: Option<&gtk::Widget>,
+) {
     let Some(directory) = std::env::var_os("OLA_TEST_PREVIEWS") else {
         return;
     };
@@ -49,10 +58,19 @@ fn capture_preview_at_scale(
     let node = snapshot
         .to_node()
         .expect("a mapped native window can be captured");
+    let viewport = region.map(|widget| {
+        let bounds = widget.compute_bounds(window).unwrap();
+        gtk::graphene::Rect::new(
+            (bounds.x() * scale).round(),
+            (bounds.y() * scale).round(),
+            (bounds.width() * scale).round(),
+            (bounds.height() * scale).round(),
+        )
+    });
     window
         .renderer()
         .unwrap()
-        .render_texture(&node, None)
+        .render_texture(&node, viewport.as_ref())
         .save_to_png(std::path::PathBuf::from(directory).join(name))
         .unwrap();
 }
@@ -142,6 +160,12 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     crate::setup_gresources().unwrap();
     let app = RnApp::new();
     app.register(gio::Cancellable::NONE).unwrap();
+    if std::env::var_os("OLA_TEST_NATIVE_LARGE_CONTROLS").is_some() {
+        app.app_settings()
+            .unwrap()
+            .set_boolean(SIZE_KEY, true)
+            .unwrap();
+    }
     if std::env::var_os("OLA_TEST_NATIVE_STARTUP").is_some() {
         exercise_startup(&app);
         return;
@@ -177,6 +201,21 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     }
     if std::env::var_os("OLA_TEST_NATIVE_PAGES").is_some() {
         exercise_page_controls(&window);
+        window.close();
+        iterate();
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_CATALOG").is_some() {
+        exercise_component_preview(&window);
+        let menu = open_more(&window);
+        press(&menu, "触屏与视图");
+        press(&menu, "56 寸");
+        named(&window, "ola-more-trigger").emit_clicked();
+        press(&open_more(&window), "组件库");
+        let catalog = verify_catalog_layout(&window, 48.);
+        capture_preview(&window, "native-compact-catalog-56.png");
+        press(&catalog, "收起");
+        assert!(!catalog.is_mapped());
         window.close();
         iterate();
         return;
@@ -1197,6 +1236,21 @@ fn exercise_single_board(window: &RnAppWindow) {
     assert!(context.block_on(open(&original)).unwrap().is_some());
 }
 
+fn verify_compact_connection(dialog: &adw::Dialog, large: bool) -> gtk::Widget {
+    let card = dialog.child().unwrap();
+    wait_for(|| (card.width() > 0 && card.height() > 0).then_some(()));
+    assert!(
+        card.width() <= 376 && card.height() <= if large { 435 } else { 410 },
+        "compact classroom connection is {}×{}",
+        card.width(),
+        card.height()
+    );
+    let close = find_button(dialog, "关闭课堂连接").unwrap();
+    assert!(close.height() >= if large { 48 } else { 40 });
+    println!("Classroom connection {}×{}", card.width(), card.height());
+    card
+}
+
 fn exercise_password_login(window: &RnAppWindow) {
     let dialog = || AdwApplicationWindowExt::visible_dialog(window);
     press(&open_more(window), "课堂连接");
@@ -1207,8 +1261,12 @@ fn exercise_password_login(window: &RnAppWindow) {
             .any(|widget| widget.is::<gtk::LinkButton>() && widget.is_mapped())
             .then_some(current)
     });
-    let card = qr_dialog.child().unwrap();
-    let qr_height = wait_for(|| (card.height() >= 500).then_some(card.height()));
+    let large = window
+        .overlays()
+        .toolbar_overlay()
+        .has_css_class("ola-large-screen");
+    let card = verify_compact_connection(&qr_dialog, large);
+    let qr_height = card.height();
     press(&qr_dialog, "用户名登录");
     let form = widgets(&qr_dialog);
     let username = form
@@ -1233,7 +1291,7 @@ fn exercise_password_login(window: &RnAppWindow) {
         let bounds = caption.compute_bounds(&qr_dialog).unwrap();
         assert!(bounds.y() + bounds.height() <= field.compute_bounds(&qr_dialog).unwrap().y());
     }
-    wait_for(|| (card.height() <= qr_height - 40).then_some(()));
+    wait_for(|| (card.height() < qr_height).then_some(()));
     let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
     capture_preview_at_scale(window, "mock-classroom-username.png", scale as f32);
 
@@ -1359,6 +1417,10 @@ fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
     canvas.load_in_text("还在讲的内容".into(), None).unwrap();
 
     let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
+    let large_login = window
+        .overlays()
+        .toolbar_overlay()
+        .has_css_class("ola-large-screen");
     if visible_dialog().is_none() {
         press(&open_more(window), "课堂连接");
         wait_for(|| {
@@ -1367,7 +1429,19 @@ fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
                 .filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok())
                 .find(|link| link.is_mapped())
         });
+        let dialog = visible_dialog().unwrap();
+        verify_compact_connection(&dialog, large_login);
         capture_preview_at_scale(window, "mock-classroom-qr.png", scale as f32);
+        let tile = widgets(&dialog)
+            .into_iter()
+            .find(|w| w.has_css_class("ola-login-qr"))
+            .unwrap();
+        capture_native_region(
+            window,
+            "mock-classroom-qr-symbol.png",
+            scale as f32,
+            Some(&tile),
+        );
     }
     let account = wait_for(|| {
         let dialog = visible_dialog()?;
@@ -1378,8 +1452,13 @@ fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
             .then_some(dialog)
     });
     press(&account, "打开我的云盘");
-    let compact = verify_drive_layout(window, more_size, 40.);
-    capture_preview_at_scale(window, "native-cloud-panel-43.png", scale as f32);
+    let compact = verify_drive_layout(window, more_size, if large_login { 48. } else { 40. });
+    let preview = if large_login {
+        "native-cloud-panel-56.png"
+    } else {
+        "native-cloud-panel-43.png"
+    };
+    capture_preview_at_scale(window, preview, scale as f32);
     press(&compact, "收起");
     wait_for(|| (!compact.is_mapped()).then_some(()));
 
@@ -1677,6 +1756,59 @@ fn exercise_paper(window: &RnAppWindow, more: &gtk::Button) {
     );
 }
 
+fn verify_catalog_layout(window: &RnAppWindow, touch_height: f32) -> gtk::Box {
+    let catalog = wait_for(|| {
+        widgets(window).into_iter().find_map(|widget| {
+            (widget.has_css_class("ola-catalog") && widget.is_mapped() && widget.width() > 0)
+                .then(|| widget.downcast::<gtk::Box>().unwrap())
+        })
+    });
+    let bounds = catalog.compute_bounds(window).unwrap();
+    let anchor = named(window, "ola-more-trigger")
+        .compute_bounds(window)
+        .unwrap();
+    let bottom_gap = anchor.y() - (bounds.y() + bounds.height());
+    assert!(
+        (0. ..=20.).contains(&bottom_gap)
+            && (bounds.x() + bounds.width() * 0.5 - (anchor.x() + anchor.width() * 0.5)).abs()
+                <= 20.
+            && bounds.width() <= 390.
+            && bounds.height() <= 436.,
+        "compact catalog {bounds:?} must sit just above More {anchor:?}"
+    );
+    assert_eq!(window.overlays().toast_overlay().margin_end(), 0);
+    let items = widgets(&catalog);
+    let search = items
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::SearchEntry>())
+        .unwrap();
+    let quick = items
+        .iter()
+        .find(|widget| widget.has_css_class("ola-catalog-quick"))
+        .unwrap();
+    let scroller = items
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk::ScrolledWindow>())
+        .unwrap();
+    let adjustment = scroller.vadjustment();
+    wait_for(|| (adjustment.upper() > adjustment.page_size() + 80.).then_some(()));
+    let search_before = search.compute_bounds(&catalog).unwrap();
+    let quick_before = quick.compute_bounds(&catalog).unwrap();
+    assert!(find_button(quick, "正方形").unwrap().height() as f32 >= touch_height);
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    iterate();
+    assert!(adjustment.value() > 0.);
+    assert_eq!(search.compute_bounds(&catalog).unwrap(), search_before);
+    assert_eq!(quick.compute_bounds(&catalog).unwrap(), quick_before);
+    adjustment.set_value(0.);
+    println!(
+        "Catalog {}×{}, gap {bottom_gap}",
+        catalog.width(),
+        catalog.height()
+    );
+    catalog
+}
+
 fn exercise_component_preview(window: &RnAppWindow) {
     let canvas = window.active_tab_canvas().unwrap();
     let controllers = canvas.observe_controllers();
@@ -1694,7 +1826,55 @@ fn exercise_component_preview(window: &RnAppWindow) {
         .find(|w| w.widget_name() == "ola-component-preview")
         .unwrap();
     press(&open_more(window), "组件库");
-    press(window, "正方形");
+    let catalog = verify_catalog_layout(window, 40.);
+    capture_preview(window, "native-compact-catalog-43.png");
+    let search = widgets(&catalog)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk::SearchEntry>().ok())
+        .unwrap();
+    search.set_text("箭头");
+    wait_for(|| {
+        let arrow = find_button(&catalog, "箭头")?;
+        let line = find_button(&catalog, "直线")?;
+        (arrow.is_mapped() && !line.is_mapped()).then_some(())
+    });
+
+    // Exercise the native payload and canvas drop handler without depending on pointer timing.
+    let arrow = find_button(&catalog, "箭头").unwrap();
+    let drag = arrow
+        .observe_controllers()
+        .snapshot()
+        .into_iter()
+        .find_map(|controller| controller.downcast::<gtk::DragSource>().ok())
+        .unwrap();
+    let drag_type = glib::Type::from_name("RnClassroomComponentDrag").unwrap();
+    let target = controllers
+        .snapshot()
+        .into_iter()
+        .filter_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+        .find(|target| target.types().contains(&drag_type))
+        .unwrap();
+    let value = glib::value::BoxedValue(drag.content().unwrap().value(drag_type).unwrap());
+    let stroke_count = canvas.engine_ref().take_snapshot().stroke_components.len();
+    assert!(target.emit_by_name::<bool>("drop", &[&value, &180.0_f64, &125.0_f64]));
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        stroke_count + 1
+    );
+    assert!(!catalog.is_mapped());
+
+    press(&open_more(window), "组件库");
+    let catalog = wait_for(|| {
+        widgets(window)
+            .into_iter()
+            .find(|widget| widget.has_css_class("ola-catalog") && widget.is_mapped())
+    });
+    let quick = widgets(&catalog)
+        .into_iter()
+        .find(|widget| widget.has_css_class("ola-catalog-quick"))
+        .unwrap();
+    press(&quick, "正方形");
+    assert!(!catalog.is_mapped());
     let move_to = |x: f64, y: f64| {
         pointer.emit_by_name::<()>("motion", &[&x, &y]);
         std::thread::sleep(std::time::Duration::from_millis(25));

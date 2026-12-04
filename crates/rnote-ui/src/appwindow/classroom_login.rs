@@ -13,14 +13,21 @@ use std::{
 };
 
 pub(super) fn show_connection(window: &RnAppWindow) {
+    let large = window
+        .overlays()
+        .toolbar_overlay()
+        .has_css_class("ola-large-screen");
     let dialog = adw::Dialog::builder()
         .title("课堂连接")
         .follows_content_size(true)
         .build();
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 13);
-    card.set_width_request(462);
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.set_width_request(if large { 356 } else { 336 });
     card.add_css_class("ola-login-card");
-    let heading = drawer_heading(window, "课堂连接", None);
+    if large {
+        card.add_css_class("ola-large-screen");
+    }
+    let heading = drawer_heading(window, "课堂连接", Some("欧拉老师云盘"));
     // The same heading style is used on the drawers. This close button only dismisses login.
     if let Some(close) = heading.last_child().and_downcast::<gtk::Button>() {
         heading.remove(&close);
@@ -29,6 +36,7 @@ pub(super) fn show_connection(window: &RnAppWindow) {
     close.add_css_class("ola-icon-button");
     close.set_child(Some(&icon("x", 19)));
     close.set_tooltip_text(Some("关闭课堂连接"));
+    close.update_property(&[gtk::accessible::Property::Label("关闭课堂连接")]);
     close.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -38,7 +46,7 @@ pub(super) fn show_connection(window: &RnAppWindow) {
     ));
     heading.append(&close);
     card.append(&heading);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 11);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.append(&body);
     body.append(&status_label("正在读取课堂账号…"));
     dialog.set_child(Some(&card));
@@ -53,7 +61,7 @@ pub(super) fn show_connection(window: &RnAppWindow) {
             body.remove(&child);
         }
         match account {
-            Ok(account) if account.is_null() => login(&window, &dialog, &body),
+            Ok(account) if account.is_null() => login(&window, &dialog, &body, large),
             Ok(account) => show_account(&window, &dialog, &body, account),
             Err(error) => body.append(&status_label(&error.to_string())),
         }
@@ -134,7 +142,7 @@ struct LoginAttempt {
     finished: Cell<bool>,
 }
 
-fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
+fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: bool) {
     if let Some(chrome) = chrome(window) {
         chrome.set_connected(false);
     }
@@ -157,12 +165,6 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
         }
     });
 
-    let label = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    label.add_css_class("ola-login-title");
-    label.set_halign(gtk::Align::Center);
-    label.append(&icon("monitor", 29));
-    label.append(&gtk::Label::new(Some("欧拉老师云盘")));
-    body.append(&label);
     let stack = gtk::Stack::new();
     stack.set_vhomogeneous(false);
     let switcher = gtk::StackSwitcher::new();
@@ -170,16 +172,24 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
     switcher.set_hexpand(true);
     switcher.add_css_class("ola-login-tabs");
     body.append(&switcher);
-    let qr = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let qr = gtk::Box::new(gtk::Orientation::Vertical, 5);
     let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tile.set_halign(gtk::Align::Center);
     tile.add_css_class("ola-login-qr");
     qr.append(&tile);
     let status = gtk::Label::new(Some("正在连接欧拉云端…"));
     status.set_wrap(true);
+    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    status.set_max_width_chars(18);
+    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    status.set_lines(2);
+    status.connect_label_notify(|label| label.set_tooltip_text(Some(&label.label())));
     status.set_justify(gtk::Justification::Center);
     status.add_css_class("ola-login-caption");
-    qr.append(&status);
+    let help = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    help.set_halign(gtk::Align::Center);
+    help.append(&status);
+    qr.append(&help);
     stack.add_titled(&qr, Some("qr"), "扫码登录");
     stack.add_titled(&password_form(attempt.clone()), Some("user"), "用户名登录");
     body.append(&stack);
@@ -216,13 +226,13 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
         };
         attempt.ready.set(true);
         status.set_text("用欧拉老师移动端扫码");
-        if let Ok(image) = qr_image(&info) {
+        if let Ok(image) = qr_image(&info, if large { 216 } else { 196 }) {
             tile.append(&image);
         }
         if let Some(url) = info["url"].as_str() {
             let browser = gtk::LinkButton::with_label(url, "在授权页登录");
-            browser.set_halign(gtk::Align::Center);
-            qr.append(&browser);
+            browser.add_css_class("ola-login-browser");
+            help.append(&browser);
         }
 
         let interval = info["interval"].as_u64().unwrap_or(2);
@@ -273,7 +283,7 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
     });
 }
 
-fn qr_image(info: &Value) -> Result<gtk::DrawingArea> {
+fn qr_image(info: &Value, side: i32) -> Result<gtk::DrawingArea> {
     let size = info["size"].as_u64().context("二维码无尺寸")?;
     let path = info["path"].as_str().context("二维码无内容")?;
     let svg = format!(
@@ -284,8 +294,8 @@ fn qr_image(info: &Value) -> Result<gtk::DrawingArea> {
     loader.close()?;
     let pixels = loader.pixbuf().context("无法读取二维码")?;
     let image = gtk::DrawingArea::builder()
-        .content_width(270)
-        .content_height(270)
+        .content_width(side)
+        .content_height(side)
         .accessible_role(gtk::AccessibleRole::Img)
         .build();
     image.update_property(&[gtk::accessible::Property::Label("课堂登录二维码")]);
@@ -313,7 +323,7 @@ fn qr_image(info: &Value) -> Result<gtk::DrawingArea> {
 }
 
 fn login_field(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
     let label = status_label(title);
     label.add_css_class("ola-login-field-label");
     row.append(&label);
@@ -330,7 +340,7 @@ fn login_error(status: &gtk::Label, message: &str) {
 }
 
 fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 13);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 7);
     body.add_css_class("ola-password-form");
     let username = gtk::Entry::builder().max_length(45).build();
     let password = gtk::PasswordEntry::new();

@@ -94,6 +94,8 @@ Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. **更�
 
 **更多 → 资料库** opens the cloud drive above the More button. The file list scrolls within the panel, and both save buttons stay along its bottom edge in both touch sizes.
 
+**更多 → 组件库** opens above the dock with search and presets outside the scrolling shape list. **课堂连接** uses a compact dialog for QR and password login.
+
 Windows opens the editor fullscreen. The button immediately to the left of Exit restores the window. The board file dialogs start in `OlaWhiteboardData` beside the launched EXE.
 
 The editor updates `OlaWhiteboardData\default.olabn` every two minutes by default and saves the latest changes on exit. Normal startup reopens this board. An explicitly opened `.olabn` or `.rnote` file takes precedence and remains available for manual saves. Earlier board files can be opened manually.

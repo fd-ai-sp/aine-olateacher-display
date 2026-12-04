@@ -1,5 +1,6 @@
 use super::classroom_chrome::{Chrome, icon};
 use super::classroom_exit::{self, BoardChange};
+use super::classroom_tools::ResourcePanel;
 use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper};
 use adw::{prelude::*, subclass::prelude::ObjectSubclassIsExt};
 use gtk4::{self as gtk, gdk, glib};
@@ -269,7 +270,7 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
                 engine.insert_classroom_component(component.0, pos, component_width(engine))
             });
             if let Some(chrome) = chrome(&window) {
-                chrome.close_catalog();
+                chrome.close_resource(ResourcePanel::Catalog);
             }
             true
         }
@@ -357,18 +358,16 @@ pub(super) fn drawer_heading(
 
 pub(super) fn show_catalog(window: &RnAppWindow) {
     let Some(chrome) = chrome(window) else { return };
-    if chrome.close_catalog() {
-        return;
-    }
     if window.active_tab_canvas().is_none() {
         window.overlays().dispatch_toast_error("请先打开或新建板书");
         return;
     }
 
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 5);
     body.add_css_class("ola-catalog");
-    let heading = drawer_heading(window, "组件库", Some("选择图形，再到画布上点按或拖动。"));
-    let emblem = icon("components", 28);
+    body.add_css_class("ola-popup-card");
+    let heading = drawer_heading(window, "组件库", Some("点选图形放置，或直接拖入画布"));
+    let emblem = icon("components", 23);
     emblem.add_css_class("ola-catalog-emblem");
     heading.prepend(&emblem);
     body.append(&heading);
@@ -383,7 +382,7 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
     groups.add_css_class("ola-catalog-tabs");
     body.append(&groups);
 
-    let diagram_list = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let diagram_list = gtk::Box::new(gtk::Orientation::Vertical, 7);
     diagram_list.add_css_class("ola-catalog-list");
     let mut sections = Vec::new();
     let school: Vec<_> = school::CATALOG
@@ -401,10 +400,10 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
     for (title, tone, items, columns) in [
         ("基础图形", "basic", BASIC, 3),
         ("曲线构造", "curves", CURVES, 3),
-        ("坐标网格", "axes", AXES, 4),
+        ("坐标网格", "axes", AXES, 2),
         ("教学图形", "basic", school.as_slice(), 3),
     ] {
-        let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
         section.add_css_class("ola-catalog-section");
         section.add_css_class(tone);
         let heading = gtk::Label::new(Some(title));
@@ -437,6 +436,10 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
     let scroller = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .overlay_scrolling(false)
+        .propagate_natural_height(true)
+        .min_content_height(76)
+        .max_content_height(164)
         .child(&diagram_list)
         .build();
     body.append(&scroller);
@@ -458,6 +461,8 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
         tab.connect_toggled(glib::clone!(
             #[weak]
             search,
+            #[weak]
+            scroller,
             #[strong]
             sections,
             #[strong]
@@ -466,14 +471,20 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
                 if tab.is_active() {
                     selected.set(index);
                     refresh_catalog(&sections, index, &search.text());
+                    scroller.vadjustment().set_value(0.);
                 }
             }
         ));
         groups.append(&tab);
     }
-    search.connect_search_changed(move |entry| {
-        refresh_catalog(&sections, selected.get(), &entry.text())
-    });
+    search.connect_search_changed(glib::clone!(
+        #[weak]
+        scroller,
+        move |entry| {
+            refresh_catalog(&sections, selected.get(), &entry.text());
+            scroller.vadjustment().set_value(0.);
+        }
+    ));
 
     let quick = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     quick.add_css_class("ola-catalog-quick");
@@ -483,10 +494,7 @@ pub(super) fn show_catalog(window: &RnAppWindow) {
     }
     body.append(&quick);
 
-    let width = (window.width() / 3)
-        .clamp(380, 540)
-        .min(window.width().saturating_sub(26).max(300));
-    chrome.open_catalog(window, width, &body);
+    chrome.open_resource(ResourcePanel::Catalog, &body);
 }
 
 type CatalogSection = (gtk::Box, Vec<(gtk::FlowBoxChild, String)>);
@@ -522,9 +530,9 @@ fn component_button(
     content.set_valign(gtk::Align::Center);
     content.set_halign(gtk::Align::Center);
     let drawing = gtk::DrawingArea::new();
-    drawing.set_content_width(if quick { 19 } else { 85 });
-    drawing.set_content_height(if quick { 16 } else { 39 });
-    let width = if quick { 15. } else { 49. };
+    drawing.set_content_width(if quick { 19 } else { 63 });
+    drawing.set_content_height(if quick { 16 } else { 30 });
+    let width = if quick { 15. } else { 40. };
     let shapes = classroom_component_shapes(key, Vector2::ZERO, width).unwrap_or_default();
     let color = match tone {
         "curves" => Color::new(0.48, 0.33, 0.17, 1.),

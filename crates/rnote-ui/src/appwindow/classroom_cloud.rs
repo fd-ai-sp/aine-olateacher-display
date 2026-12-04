@@ -1,6 +1,7 @@
 use super::classroom::{chrome, drawer_heading, replace_board};
 use super::classroom_chrome::icon;
 use super::classroom_exit::BoardChange;
+use super::classroom_tools::ResourcePanel;
 use crate::filetype::{board_file_name, is_board_extension};
 use crate::{RnAppWindow, utils::atomic_save_to_file_future};
 use adw::prelude::*;
@@ -258,7 +259,7 @@ async fn drive_panel(
     body.append(&status);
     body.append(&footer);
 
-    if !chrome.open_drive(&body) {
+    if !chrome.open_resource(ResourcePanel::Drive, &body) {
         return;
     }
     let mut folders: Vec<Node> = vec![];
@@ -368,14 +369,14 @@ async fn drive_panel(
                                     .await?;
                             }
                             if !closed.get() {
-                                chrome.close_drive();
+                                chrome.close_resource(ResourcePanel::Drive);
                             }
                         }
                         _ => {
                             if open_file(window, dialog, &binding, file, &closed).await?
                                 && !closed.get()
                             {
-                                chrome.close_drive();
+                                chrome.close_resource(ResourcePanel::Drive);
                             }
                             status.set_text("");
                         }

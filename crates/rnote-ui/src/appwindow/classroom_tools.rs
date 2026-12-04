@@ -53,6 +53,21 @@ const INKS: &[(&str, &str)] = &[
 
 const SIZE_KEY: &str = "classroom-large-controls";
 
+#[derive(Clone, Copy)]
+pub(super) enum ResourcePanel {
+    Drive,
+    Catalog,
+}
+
+impl ResourcePanel {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Drive => "drive",
+            Self::Catalog => "catalog",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct DockMenus {
     window: glib::WeakRef<RnAppWindow>,
@@ -247,7 +262,7 @@ impl DockMenus {
     fn toggle(self: &Rc<Self>, anchor: &gtk::Button, page: Page) {
         if self.popup.is_visible()
             && self.owner.upgrade().as_ref() == Some(anchor)
-            && self.contents.child_by_name("drive").is_none()
+            && self.contents.visible_child_name().as_deref() == Some("tools")
         {
             self.close(true);
             return;
@@ -261,20 +276,30 @@ impl DockMenus {
         }
     }
 
-    pub(super) fn open_drive(&self, body: &gtk::Box) -> bool {
+    pub(super) fn open_resource(&self, panel: ResourcePanel, body: &gtk::Box) -> bool {
         let Some(anchor) = self.more.upgrade() else {
             return false;
         };
         self.close(false);
         self.owner.set(Some(&anchor));
-        self.contents.add_named(body, Some("drive"));
+        self.contents.add_named(body, Some(panel.name()));
         self.contents.set_visible_child(body);
         self.popup.set_visible(true);
         true
     }
 
-    pub(super) fn close_drive(&self) {
-        if self.contents.child_by_name("drive").is_some() {
+    pub(super) fn close_resource(&self, panel: ResourcePanel) {
+        if self.contents.child_by_name(panel.name()).is_some() {
+            self.close(true);
+        }
+    }
+
+    pub(super) fn close_open_resource(&self) {
+        if self
+            .contents
+            .visible_child_name()
+            .is_some_and(|page| page != "tools")
+        {
             self.close(true);
         }
     }
@@ -297,11 +322,16 @@ impl DockMenus {
             owner.grab_focus();
         }
         self.owner.set(None::<&gtk::Button>);
-        self.popup.set_visible(false);
-        // Detaching the drive stops the session listening for its buttons and network results.
-        if let Some(drive) = self.contents.child_by_name("drive") {
-            self.contents.remove(&drive);
+        // Detach the current resource view to release its UI and pending actions.
+        if self
+            .contents
+            .visible_child_name()
+            .is_some_and(|page| page != "tools")
+            && let Some(resource) = self.contents.visible_child()
+        {
+            self.contents.remove(&resource);
         }
+        self.popup.set_visible(false);
     }
 
     fn show(self: &Rc<Self>, page: Page) {
@@ -317,7 +347,7 @@ impl DockMenus {
             Page::BrushSettings => self.brush_settings(&window),
             Page::Color => self.color_menu(&window),
             Page::Eraser => self.eraser_menu(&window),
-            Page::More => self.more(&window),
+            Page::More => self.more(),
             Page::BoardFiles => self.board_files(&window),
             Page::Display => self.display_options(&window),
             Page::Paper => self.paper_settings(&window),
@@ -774,7 +804,7 @@ impl DockMenus {
         self.body.append(&palette);
     }
 
-    fn more(self: &Rc<Self>, window: &RnAppWindow) {
+    fn more(self: &Rc<Self>) {
         self.section("白板工具");
         self.body.append(&grid(
             3,
@@ -799,7 +829,6 @@ impl DockMenus {
         ));
 
         self.section("课堂资源");
-        let catalog_open = classroom::chrome(window).is_some_and(|chrome| chrome.catalog_is_open());
         let connected = self.connected.get();
         let connection = self.tile("课堂连接", "ola:monitor", connected, |menus, window| {
             menus.close(true);
@@ -823,15 +852,10 @@ impl DockMenus {
             badge.set_halign(gtk::Align::Center);
             content.append(&badge);
         }
-        let catalog = self.tile(
-            "组件库",
-            "ola:components",
-            catalog_open,
-            |menus, window| {
-                menus.close(true);
-                classroom::show_catalog(window);
-            },
-        );
+        let catalog = self.tile("组件库", "ola:components", false, |menus, window| {
+            menus.close(true);
+            classroom::show_catalog(window);
+        });
         self.body.append(&grid(3, [connection, drive, catalog]));
 
         self.section("文件与显示");

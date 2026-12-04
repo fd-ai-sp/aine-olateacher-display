@@ -51,11 +51,6 @@ def approve_from_preview(server, preview, scale):
     import numpy as np
 
     pixels = cv2.imdecode(np.fromfile(preview, np.uint8), cv2.IMREAD_GRAYSCALE)
-    height, width = pixels.shape
-    pixels = pixels[
-        height // 2 - 130 * scale:height // 2 + 238 * scale,
-        width // 2 - 172 * scale:width // 2 + 172 * scale,
-    ]
     url, bounds, _ = cv2.QRCodeDetector().detectAndDecode(pixels)
     assert url, "the login screenshot must decode as a QR code"
     parsed = urlsplit(url)
@@ -78,6 +73,7 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=2)
     parser.add_argument("--login", choices=("qr", "password"), default="qr")
+    parser.add_argument("--large-controls", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="The native GTK test command after --")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -96,13 +92,15 @@ def main():
         env.pop("GDK_WIN32_DISABLE_HIDPI", None)
     if args.login == "password":
         env["OLA_TEST_NATIVE_PASSWORD"] = "1"
+    if args.large_controls:
+        env["OLA_TEST_NATIVE_LARGE_CONTROLS"] = "1"
     # Keep all test settings, drafts and cache data in the disposable directory.
     env.update({key: str(work) for key in ("LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME",
                                           "XDG_CONFIG_HOME", "XDG_DATA_HOME")})
     process = subprocess.Popen(command, env=env, cwd=REPO)
     try:
         if args.login == "qr":
-            preview = work / "mock-classroom-qr.png"
+            preview = work / "mock-classroom-qr-symbol.png"
             deadline = time.monotonic() + 110
             while not preview.is_file() or preview.stat().st_size == 0:
                 assert process.poll() is None, "native GTK test exited before showing the login"

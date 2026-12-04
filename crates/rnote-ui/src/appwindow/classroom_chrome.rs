@@ -1,14 +1,11 @@
 use super::{
     classroom,
-    classroom_tools::{DockMenus, Page},
+    classroom_tools::{DockMenus, Page, ResourcePanel},
 };
 use crate::{RnAppWindow, RnCanvas};
 use adw::prelude::*;
 use gtk4::{self as gtk, gdk, gdk_pixbuf, gio, glib, graphene};
-use p2d::{
-    bounding_volume::{Aabb, BoundingVolume},
-    math::Vector2,
-};
+use p2d::bounding_volume::{Aabb, BoundingVolume};
 use rnote_compose::shapes::Shapeable;
 use rnote_engine::{
     Drawable, WidgetFlags, classroom_document,
@@ -21,13 +18,6 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-
-#[derive(Debug)]
-struct BoardView {
-    canvas: glib::WeakRef<RnCanvas>,
-    zoom: f64,
-    offset: Vector2,
-}
 
 #[derive(Debug)]
 struct ComponentPlacement {
@@ -131,10 +121,7 @@ impl PlacementGhost {
 
 #[derive(Debug)]
 pub(super) struct Chrome {
-    canvas_container: adw::ToastOverlay,
     menus: Rc<DockMenus>,
-    drawer: gtk::Box,
-    previous_view: RefCell<Option<BoardView>>,
     candidates: gtk::Box,
     placement: PlacementGhost,
     selection_cursor: Option<gdk::Cursor>,
@@ -339,10 +326,6 @@ impl Chrome {
         zoom.append(&plus);
         place(&overlay, &zoom, gtk::Align::End, gtk::Align::End);
 
-        let drawer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        drawer.add_css_class("ola-drawer");
-        drawer.set_visible(false);
-        place(&overlay, &drawer, gtk::Align::End, gtk::Align::Fill);
         place(&overlay, &candidates, gtk::Align::Center, gtk::Align::End);
         menus.mount(&overlay);
 
@@ -366,10 +349,7 @@ impl Chrome {
         AdwApplicationWindowExt::add_breakpoint(window, narrow);
 
         Self {
-            canvas_container: window.overlays().toast_overlay(),
             menus,
-            drawer,
-            previous_view: RefCell::new(None),
             candidates,
             placement,
             selection_cursor: selection_cursor(),
@@ -407,82 +387,17 @@ impl Chrome {
         self.menus.set_connected(connected);
     }
 
-    pub(super) fn open_catalog(&self, window: &RnAppWindow, width: i32, body: &gtk::Box) {
-        self.close();
-        self.drawer.set_width_request(width);
-        self.drawer.append(body);
-        self.drawer.set_visible(true);
-        if window.width() >= 980 {
-            let margin = width + 24;
-            self.canvas_container.set_margin_end(margin);
-            if let Some(canvas) = window.active_tab_canvas() {
-                self.fit_board_next_to_drawer(&canvas, f64::from(window.width() - margin));
-            }
-        }
-    }
-
     pub(super) fn close(&self) {
-        self.close_drive();
-        self.close_catalog();
+        self.menus.close_open_resource();
     }
 
-    pub(super) fn open_drive(&self, body: &gtk::Box) -> bool {
-        self.close_catalog();
+    pub(super) fn open_resource(&self, panel: ResourcePanel, body: &gtk::Box) -> bool {
         self.cancel_placement();
-        self.menus.open_drive(body)
+        self.menus.open_resource(panel, body)
     }
 
-    pub(super) fn close_drive(&self) {
-        self.menus.close_drive();
-    }
-
-    pub(super) fn close_catalog(&self) -> bool {
-        if !self.catalog_is_open() {
-            return false;
-        }
-        clear(&self.drawer);
-        self.drawer.set_visible(false);
-        self.canvas_container.set_margin_end(0);
-        if let Some(previous) = self.previous_view.take()
-            && let Some(canvas) = previous.canvas.upgrade()
-        {
-            let flags = {
-                let mut engine = canvas.engine_mut();
-                engine.zoom_w_timeout(previous.zoom) | engine.camera_set_offset(previous.offset)
-            };
-            canvas.emit_handle_widget_flags(flags);
-        }
-        true
-    }
-
-    fn fit_board_next_to_drawer(&self, canvas: &RnCanvas, available_width: f64) {
-        let flags = {
-            let mut engine = canvas.engine_mut();
-            if !engine.document.config.layout.is_fixed_width() {
-                return;
-            }
-            let zoom = engine.camera.total_zoom();
-            let fit_zoom = (available_width - 36.) / engine.document.config.format.width();
-            if fit_zoom >= zoom {
-                return;
-            }
-            let offset = engine.camera.offset();
-            self.previous_view.replace(Some(BoardView {
-                canvas: canvas.downgrade(),
-                zoom,
-                offset,
-            }));
-            let position = Vector2::new(
-                engine.document.x * fit_zoom - 18.,
-                offset.y * fit_zoom / zoom,
-            );
-            engine.zoom_w_timeout(fit_zoom) | engine.camera_set_offset(position)
-        };
-        canvas.emit_handle_widget_flags(flags);
-    }
-
-    pub(super) fn catalog_is_open(&self) -> bool {
-        self.drawer.is_visible()
+    pub(super) fn close_resource(&self, panel: ResourcePanel) {
+        self.menus.close_resource(panel);
     }
 
     pub(super) fn candidates(&self) -> &gtk::Box {
