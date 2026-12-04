@@ -2,18 +2,21 @@ use super::classroom_chrome::icon;
 use crate::RnAppWindow;
 use adw::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
+use p2d::math::Vector2;
 use rnote_compose::{
-    Color,
+    Color, Style,
     builders::{PenPathBuilderType, ShapeBuilderType},
     constraints::ConstraintRatio,
+    penpath::{Element, PenPath},
     style::{
-        PressureCurve,
+        Composer, PressureCurve,
         rough::roughoptions::FillStyle,
         smooth::{LineCap, LineStyle},
         textured::TexturedDotsDistribution,
     },
 };
 use rnote_engine::{
+    document::background::PatternStyle,
     ext::GdkRGBAExt,
     pens::{
         PenStyle,
@@ -29,7 +32,7 @@ use rnote_engine::{
 };
 use std::{cell::Cell, f64::consts::TAU, rc::Rc};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Select,
     SelectionActions,
@@ -38,6 +41,7 @@ pub(super) enum Page {
     Color,
     Eraser,
     More,
+    Paper,
     Shape,
     ShapeStyle,
     Text,
@@ -54,9 +58,11 @@ const INKS: &[(&str, &str)] = &[
     ("金黄", "#d99a12"),
 ];
 
+#[derive(Debug)]
 pub(super) struct DockMenus {
     window: glib::WeakRef<RnAppWindow>,
     owner: glib::WeakRef<gtk::Button>,
+    more: glib::WeakRef<gtk::Button>,
     popup: gtk::Box,
     body: gtk::Box,
     tip: gtk::DrawingArea,
@@ -92,6 +98,7 @@ impl DockMenus {
         let menus = Rc::new(Self {
             window: window.downgrade(),
             owner: glib::WeakRef::new(),
+            more: glib::WeakRef::new(),
             popup,
             body,
             tip,
@@ -193,6 +200,9 @@ impl DockMenus {
     }
 
     pub(super) fn bind(self: &Rc<Self>, anchor: &impl IsA<gtk::Button>, page: Page) {
+        if page == Page::More {
+            self.more.set(Some(anchor.as_ref()));
+        }
         let menus = self.clone();
         anchor
             .as_ref()
@@ -203,6 +213,21 @@ impl DockMenus {
         if self.page.get().is_some() && self.owner.upgrade().as_ref() == Some(anchor) {
             self.close(true);
             return;
+        }
+        self.open(anchor, page);
+    }
+
+    pub(super) fn open_paper(self: &Rc<Self>) {
+        if let Some(anchor) = self.more.upgrade() {
+            self.open(&anchor, Page::Paper);
+        }
+    }
+
+    fn open(self: &Rc<Self>, anchor: &gtk::Button, page: Page) {
+        if let Some(window) = self.window.upgrade()
+            && let Some(chrome) = super::classroom::chrome(&window)
+        {
+            chrome.cancel_placement();
         }
         self.close(false);
         self.owner.set(Some(anchor));
@@ -233,6 +258,7 @@ impl DockMenus {
             Page::Color => self.color_menu(&window),
             Page::Eraser => self.eraser_menu(&window),
             Page::More => self.more(),
+            Page::Paper => self.paper_settings(&window),
             Page::Shape => self.shapes(&window),
             Page::ShapeStyle => self.shape_style(&window),
             Page::Text => self.text_menu(&window),
@@ -443,6 +469,13 @@ impl DockMenus {
             BrushStyle::Marker => [7., 12., 20.],
             BrushStyle::Textured => [4., 8., 14.],
         };
+        let style = brush.style_for_current_options();
+        let zoom = window
+            .active_tab_canvas()
+            .map_or(1., |canvas| canvas.engine_ref().camera.total_zoom());
+        let sample_area = (brush_sample_thickness(&style, sizes[2], zoom) + 4.)
+            .ceil()
+            .clamp(14., 128.) as i32;
         let widths = row(4);
         widths.add_css_class("ola-menu-rule");
         widths.append(&gtk::Label::new(Some("线宽")));
@@ -458,11 +491,12 @@ impl DockMenus {
                 },
             );
             button.set_tooltip_text(Some(title));
-            let line = row(0);
-            line.add_css_class("ola-width-sample");
-            line.set_size_request(23, [2, 4, 7][i]);
-            line.set_valign(gtk::Align::Center);
-            button.set_child(Some(&line));
+            button.set_child(Some(&brush_width_sample(
+                style.clone(),
+                width,
+                zoom,
+                sample_area,
+            )));
             widths.append(&button);
         }
         let settings = self.option("画笔设置", "ola-menu-key", false, |menus, _| {
@@ -675,11 +709,16 @@ impl DockMenus {
 
     fn more(self: &Rc<Self>) {
         self.body.append(&grid(
-            3,
+            4,
             [
                 ("形状", "shapebuilder-rectangle-symbolic", Page::Shape),
                 ("文字", "pen-typewriter-symbolic", Page::Text),
                 ("辅助", "pen-tools-symbolic", Page::Assist),
+                (
+                    "底板设置",
+                    "workspacelistentryicon-pencilandpaper-symbolic",
+                    Page::Paper,
+                ),
             ]
             .into_iter()
             .map(|(title, symbol, page)| {
@@ -691,6 +730,88 @@ impl DockMenus {
                 })
             }),
         ));
+    }
+
+    fn paper_settings(self: &Rc<Self>, window: &RnAppWindow) {
+        use super::classroom;
+
+        self.body.append(&self.link("底板设置", Page::More, true));
+        let Some(canvas) = window.active_tab_canvas() else {
+            return;
+        };
+        let background = canvas.engine_ref().document.config.background;
+        let choices = [
+            ("纯色", PatternStyle::None),
+            ("横线", PatternStyle::Lines),
+            ("网格", PatternStyle::Grid),
+            ("点阵", PatternStyle::Dots),
+            ("等距网格", PatternStyle::IsometricGrid),
+            ("等距点阵", PatternStyle::IsometricDots),
+        ];
+        self.body.append(&grid(
+            3,
+            choices.into_iter().map(|(name, pattern)| {
+                self.option(
+                    name,
+                    "ola-menu-key",
+                    pattern == background.pattern,
+                    move |menus, window| {
+                        classroom::change_paper(window, |paper| paper.pattern = pattern);
+                        menus.show(Page::Paper);
+                    },
+                )
+            }),
+        ));
+        self.body.append(&paper_color(
+            window,
+            "底色",
+            background.color,
+            |window, color| {
+                classroom::change_paper(window, |paper| paper.color = color);
+            },
+        ));
+        if background.pattern != PatternStyle::None {
+            self.body.append(&paper_color(
+                window,
+                "图案颜色",
+                background.pattern_color,
+                |window, color| {
+                    classroom::change_paper(window, |paper| paper.pattern_color = color);
+                },
+            ));
+            if matches!(background.pattern, PatternStyle::Grid | PatternStyle::Dots) {
+                self.body.append(&slider(
+                    window,
+                    "横向间距",
+                    5.,
+                    100.,
+                    background.pattern_size.x,
+                    |window, value| {
+                        classroom::change_paper(window, |paper| paper.pattern_size.x = value);
+                    },
+                ));
+            }
+            self.body.append(&slider(
+                window,
+                "纵向间距",
+                5.,
+                100.,
+                background.pattern_size.y,
+                |window, value| {
+                    classroom::change_paper(window, |paper| paper.pattern_size.y = value);
+                },
+            ));
+        }
+        let reset = self.option(
+            "恢复欧拉底板",
+            "ola-menu-link",
+            false,
+            |menus, window| {
+                classroom::apply_paper(window);
+                menus.show(Page::Paper);
+            },
+        );
+        self.body.append(&reset);
     }
 
     fn shapes(self: &Rc<Self>, window: &RnAppWindow) {
@@ -1264,6 +1385,32 @@ fn field(
     line
 }
 
+fn paper_color(
+    window: &RnAppWindow,
+    title: &str,
+    color: Color,
+    apply: impl Fn(&RnAppWindow, Color) + 'static,
+) -> gtk::Box {
+    let line = row(8);
+    line.add_css_class("ola-tool-setting");
+    let label = gtk::Label::new(Some(title));
+    label.set_hexpand(true);
+    label.set_xalign(0.);
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_title(title);
+    let button = gtk::ColorDialogButton::new(Some(dialog));
+    button.set_rgba(&gdk::RGBA::from_compose_color(color));
+    button.set_tooltip_text(Some(title));
+    button.connect_rgba_notify(glib::clone!(
+        #[weak]
+        window,
+        move |button| apply(&window, button.rgba().into_compose_color())
+    ));
+    line.append(&label);
+    line.append(&button);
+    line
+}
+
 fn slider(
     window: &RnAppWindow,
     title: &str,
@@ -1299,6 +1446,46 @@ fn brush_width(brush: &BrushConfig) -> f64 {
         BrushStyle::Marker => brush.marker_options.stroke_width,
         BrushStyle::Textured => brush.textured_options.stroke_width,
     }
+}
+
+fn brush_sample_thickness(style: &Style, width: f64, zoom: f64) -> f64 {
+    let pressure = match style {
+        Style::Smooth(options) => options.pressure_curve,
+        Style::Textured(options) => options.pressure_curve,
+        Style::Rough(_) => PressureCurve::Const,
+    };
+    pressure.apply(width, Element::PRESSURE_DEFAULT) * zoom
+}
+
+fn brush_width_sample(mut style: Style, width: f64, zoom: f64, height: i32) -> gtk::Box {
+    style.set_stroke_width(width);
+    let sample = gtk::DrawingArea::builder()
+        .content_width((height + 12).clamp(30, 62))
+        .content_height(height)
+        .build();
+    sample.set_draw_func(move |_, cx, sample_width, sample_height| {
+        let thickness = brush_sample_thickness(&style, width, zoom);
+        let half_line = (f64::from(sample_width) - thickness - 2.).max(6.) * 0.5 / zoom;
+        let path = PenPath::try_from_elements([
+            Element::new(Vector2::new(-half_line, 0.), Element::PRESSURE_DEFAULT),
+            Element::new(Vector2::new(half_line, 0.), Element::PRESSURE_DEFAULT),
+        ])
+        .unwrap();
+        let _ = cx.save();
+        cx.translate(
+            f64::from(sample_width) * 0.5,
+            f64::from(sample_height) * 0.5,
+        );
+        cx.scale(zoom, zoom);
+        path.draw_composed(&mut piet_cairo::CairoRenderContext::new(cx), &style);
+        let _ = cx.restore();
+    });
+    let value = gtk::Label::new(Some(&format!("{width}")));
+    value.add_css_class("ola-width-value");
+    let item = column(1);
+    item.append(&sample);
+    item.append(&value);
+    item
 }
 
 fn set_brush_width(window: &RnAppWindow, width: f64) {

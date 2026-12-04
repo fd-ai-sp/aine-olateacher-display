@@ -209,11 +209,18 @@ impl RnAppWindow {
             #[weak(rename_to = appwindow)]
             self,
             move |_, _| {
-                appwindow
-                    .sidebar()
-                    .sidebar_stack()
-                    .set_visible_child_name("settings_page");
-                appwindow.split_view().set_show_sidebar(true);
+                #[cfg(windows)]
+                if let Some(chrome) = super::classroom::chrome(&appwindow) {
+                    chrome.open_paper();
+                }
+                #[cfg(not(windows))]
+                {
+                    appwindow
+                        .sidebar()
+                        .sidebar_stack()
+                        .set_visible_child_name("settings_page");
+                    appwindow.split_view().set_show_sidebar(true);
+                }
             }
         ));
 

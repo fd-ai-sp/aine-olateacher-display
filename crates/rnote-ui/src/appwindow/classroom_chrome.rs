@@ -4,15 +4,21 @@ use super::{
 };
 use crate::{RnAppWindow, RnCanvas};
 use adw::prelude::*;
-use gtk4::{self as gtk, gdk, gdk_pixbuf, gio, glib};
-use p2d::math::Vector2;
+use gtk4::{self as gtk, gdk, gdk_pixbuf, gio, glib, graphene};
+use p2d::{
+    bounding_volume::{Aabb, BoundingVolume},
+    math::Vector2,
+};
+use rnote_compose::shapes::Shapeable;
 use rnote_engine::{
-    Engine, WidgetFlags,
+    Drawable, Engine, WidgetFlags,
     document::Layout,
     pens::{PenStyle, pensconfig::selectorconfig::SelectorStyle},
+    strokes::ShapeStroke,
 };
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     time::Duration,
 };
 
@@ -30,8 +36,109 @@ struct BoardView {
 }
 
 #[derive(Debug)]
+struct ComponentPlacement {
+    strokes: Vec<ShapeStroke>,
+    bounds: Aabb,
+    zoom: f64,
+}
+
+#[derive(Debug)]
+struct PlacementGhost {
+    layer: gtk::Fixed,
+    preview: gtk::DrawingArea,
+    placement: Rc<RefCell<Option<ComponentPlacement>>>,
+}
+
+impl PlacementGhost {
+    fn new() -> Self {
+        let layer = gtk::Fixed::new();
+        layer.set_can_target(false);
+        layer.set_overflow(gtk::Overflow::Hidden);
+        let preview = gtk::DrawingArea::new();
+        preview.set_widget_name("ola-component-preview");
+        preview.set_can_target(false);
+        preview.set_opacity(0.6);
+        preview.set_visible(false);
+        layer.put(&preview, 0., 0.);
+        let placement: Rc<RefCell<Option<ComponentPlacement>>> = Rc::default();
+        let draw = placement.clone();
+        preview.set_draw_func(move |_, cx, _, _| {
+            let placement = draw.borrow();
+            let Some(placement) = placement.as_ref() else {
+                return;
+            };
+            let _ = cx.save();
+            cx.scale(placement.zoom, placement.zoom);
+            cx.translate(-placement.bounds.mins.x, -placement.bounds.mins.y);
+            let mut native = piet_cairo::CairoRenderContext::new(cx);
+            for stroke in &placement.strokes {
+                let _ = stroke.draw(&mut native, placement.zoom);
+            }
+            let _ = cx.restore();
+        });
+        Self {
+            layer,
+            preview,
+            placement,
+        }
+    }
+
+    fn set(&self, strokes: Vec<ShapeStroke>) {
+        let bounds = strokes
+            .iter()
+            .map(Shapeable::bounds)
+            .reduce(|a, b| a.merged(&b))
+            .expect("a classroom component has visible geometry")
+            .loosened(2.);
+        self.placement.replace(Some(ComponentPlacement {
+            strokes,
+            bounds,
+            zoom: 0.,
+        }));
+    }
+
+    fn move_to(&self, canvas: &RnCanvas, x: f64, y: f64) {
+        let mut placement = self.placement.borrow_mut();
+        let Some(placement) = placement.as_mut() else {
+            return;
+        };
+        let Some(point) =
+            canvas.compute_point(&self.layer, &graphene::Point::new(x as f32, y as f32))
+        else {
+            return;
+        };
+        let zoom = canvas.engine_ref().camera.total_zoom();
+        if placement.zoom != zoom {
+            placement.zoom = zoom;
+            let size = placement.bounds.extents() * zoom;
+            self.preview.set_content_width(size.x.ceil() as i32);
+            self.preview.set_content_height(size.y.ceil() as i32);
+            self.preview.queue_draw();
+        }
+        let offset = placement.bounds.mins * zoom;
+        // The bounded preview is drawn only when the component or zoom changes.
+        // Pointer motion moves that widget without repainting the board.
+        self.layer.move_(
+            &self.preview,
+            f64::from(point.x()) + offset.x,
+            f64::from(point.y()) + offset.y,
+        );
+        self.preview.set_visible(true);
+    }
+
+    fn take(&self) -> Option<Vec<ShapeStroke>> {
+        self.preview.set_visible(false);
+        self.placement
+            .borrow_mut()
+            .take()
+            .map(|placement| placement.strokes)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Chrome {
     canvas_container: adw::ToastOverlay,
+    menus: Rc<DockMenus>,
     drawer: gtk::Box,
     open_drawer: Cell<Option<Drawer>>,
     previous_view: RefCell<Option<BoardView>>,
@@ -40,7 +147,7 @@ pub(super) struct Chrome {
     connection_button: gtk::Button,
     count: gtk::Label,
     candidates: gtk::Box,
-    pending_component: Cell<Option<&'static str>>,
+    placement: PlacementGhost,
     selection_style: Cell<SelectorStyle>,
     geometry_hint: RefCell<Option<adw::Toast>>,
     page_number: gtk::Label,
@@ -136,6 +243,15 @@ impl Chrome {
     pub(super) fn new(window: &RnAppWindow) -> Self {
         let overlay = window.overlays().toolbar_overlay();
         overlay.add_css_class("ola-workspace");
+        window.split_view().set_show_sidebar(false);
+        window.split_view().set_enable_show_gesture(false);
+        let placement = PlacementGhost::new();
+        place(
+            &overlay,
+            &placement.layer,
+            gtk::Align::Fill,
+            gtk::Align::Fill,
+        );
 
         let (connection_button, drive_button, catalog_button, count) = header(window);
         let (dock, menus) = tools(window);
@@ -222,6 +338,7 @@ impl Chrome {
 
         Self {
             canvas_container: window.overlays().toast_overlay(),
+            menus,
             drawer,
             open_drawer: Cell::new(None),
             previous_view: RefCell::new(None),
@@ -230,7 +347,7 @@ impl Chrome {
             connection_button,
             count,
             candidates,
-            pending_component: Cell::new(None),
+            placement,
             selection_style: Cell::default(),
             geometry_hint: RefCell::new(None),
             page_number,
@@ -365,8 +482,12 @@ impl Chrome {
         &self.candidates
     }
 
+    pub(super) fn open_paper(&self) {
+        self.menus.open_paper();
+    }
+
     pub(super) fn clear_candidates(&self) {
-        self.pending_component.set(None);
+        let _ = self.placement.take();
         clear(&self.candidates);
         self.candidates.set_visible(false);
     }
@@ -445,7 +566,7 @@ impl Chrome {
                 if let Some(hint) = self.geometry_hint.borrow_mut().take() {
                     hint.dismiss();
                 }
-                if self.pending_component.get().is_none() {
+                if self.placement.placement.borrow().is_none() {
                     self.clear_candidates();
                 }
             }
@@ -455,7 +576,23 @@ impl Chrome {
 
     pub(super) fn start_placement(&self, window: &RnAppWindow, key: &'static str, name: &str) {
         self.clear_candidates();
-        self.pending_component.set(Some(key));
+        let Some(canvas) = window.active_tab_canvas() else {
+            return;
+        };
+        let strokes = {
+            let engine = canvas.engine_ref();
+            engine.prepare_classroom_component(key, classroom::component_width(&engine))
+        };
+        let strokes = match strokes {
+            Ok(strokes) => strokes,
+            Err(error) => {
+                window.overlays().dispatch_toast_error(&error.to_string());
+                return;
+            }
+        };
+        let flags = canvas.engine_mut().deselect_all_strokes();
+        canvas.emit_handle_widget_flags(flags);
+        self.placement.set(strokes);
         self.candidates.append(&label(name, "ola-placement-name"));
         self.candidates.append(&label("点击画布放置", "ola-muted"));
         let cancel = gtk::Button::with_label("取消");
@@ -470,8 +607,22 @@ impl Chrome {
         self.candidates.set_visible(true);
     }
 
-    pub(super) fn take_placement(&self) -> Option<&'static str> {
-        self.pending_component.take()
+    pub(super) fn update_placement_preview(&self, canvas: &RnCanvas, x: f64, y: f64) {
+        self.placement.move_to(canvas, x, y);
+    }
+
+    pub(super) fn hide_placement_preview(&self) {
+        self.placement.preview.set_visible(false);
+    }
+
+    pub(super) fn cancel_placement(&self) {
+        if self.placement.placement.borrow().is_some() {
+            self.clear_candidates();
+        }
+    }
+
+    pub(super) fn take_placement(&self) -> Option<Vec<ShapeStroke>> {
+        self.placement.take()
     }
 
     pub(super) fn cancel_choices(&self) -> glib::Propagation {
@@ -633,35 +784,10 @@ fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
     model.append_section(None, &files);
 
     let paper = gio::Menu::new();
-    paper.append(Some("底板 · 欧拉米色点阵"), Some("win.ola-background"));
-    paper.append(Some("底板与页面设置…"), Some("win.open-settings"));
+    paper.append(Some("底板设置…"), Some("win.open-settings"));
     paper.append(Some("返回首页"), Some("win.return-origin-page"));
     paper.append(Some("按宽度适应"), Some("win.zoom-fit-width"));
     model.append_section(None, &paper);
-
-    let native_tools = gio::Menu::new();
-    for (key, title, left) in [
-        ("ola-workspace", "工作区", true),
-        ("ola-tool-settings", "原生工具设置", false),
-    ] {
-        let action = gio::SimpleAction::new(key, None);
-        action.connect_activate(glib::clone!(
-            #[weak]
-            window,
-            move |_, _| {
-                let header = window.main_header();
-                let toggle = if left {
-                    header.left_sidebar_reveal_toggle()
-                } else {
-                    header.right_sidebar_reveal_toggle()
-                };
-                toggle.set_active(!toggle.is_active());
-            }
-        ));
-        window.add_action(&action);
-        native_tools.append(Some(title), Some(&format!("win.{key}")));
-    }
-    model.append_section(None, &native_tools);
 
     let preset = gio::SimpleAction::new("ola-background", None);
     preset.connect_activate(glib::clone!(
@@ -828,6 +954,13 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
         decorate_tool(&button, name, title);
         dock.append(&button);
     }
+    dock.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let exit = icon_button("exit", "退出白板", 23);
+    exit.set_widget_name("ola-exit-trigger");
+    exit.add_css_class("ola-tool");
+    exit.update_property(&[gtk::accessible::Property::Label("退出白板")]);
+    exit.set_action_name(Some("app.quit"));
+    dock.append(&exit);
     picker.set_visible(false);
     overlays.sidebar_box().set_visible(false);
     overlays.colorpicker().set_visible(false);

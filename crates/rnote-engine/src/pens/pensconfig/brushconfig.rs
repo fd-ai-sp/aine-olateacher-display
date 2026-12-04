@@ -129,7 +129,8 @@ impl BrushConfig {
         self.textured_options.seed = seed;
     }
 
-    pub(crate) fn style_for_current_options(&self) -> Style {
+    /// Style used for the next stroke, also used by the classroom width samples.
+    pub fn style_for_current_options(&self) -> Style {
         match &self.style {
             BrushStyle::Marker => {
                 let MarkerOptions(options) = self.marker_options.clone();

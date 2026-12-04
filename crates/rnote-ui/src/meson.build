@@ -44,6 +44,7 @@ rnote_ui_sources = files(
     'appwindow/classroom.rs',
     'appwindow/classroom_chrome.rs',
     'appwindow/classroom_cloud.rs',
+    'appwindow/classroom_exit.rs',
     'appwindow/classroom_login.rs',
     'appwindow/classroom_tools.rs',
     'appwindow/imp.rs',

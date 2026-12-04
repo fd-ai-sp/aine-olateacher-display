@@ -8,9 +8,9 @@ use rnote_compose::{
     style::{Composer, smooth::SmoothOptions},
 };
 use rnote_engine::{
-    WidgetFlags,
+    Engine, WidgetFlags,
     classroom_document::{classroom_component_shapes, classroom_paper},
-    document::{DocumentConfig, Layout},
+    document::{DocumentConfig, Layout, background::Background},
     pens::selector::geometry_fit::{Figure, school},
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -124,12 +124,16 @@ pub(super) fn setup_document_defaults(window: &RnAppWindow) {
 }
 
 pub(super) fn apply_paper(window: &RnAppWindow) {
+    change_paper(window, |background| *background = classroom_paper());
+}
+
+pub(super) fn change_paper(window: &RnAppWindow, change: impl FnOnce(&mut Background)) {
     let Some(canvas) = window.active_tab_canvas() else {
         return;
     };
     let flags = {
         let mut engine = canvas.engine_mut();
-        engine.document.config.background = classroom_paper();
+        change(&mut engine.document.config.background);
         let mut flags = engine.background_rendering_regenerate();
         flags.store_modified = true;
         flags.refresh_ui = true;
@@ -149,6 +153,32 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
         engine.background_rendering_regenerate()
     };
     canvas.emit_handle_widget_flags(flags);
+
+    let pointer = gtk::EventControllerMotion::new();
+    pointer.set_name(Some("ola-component-pointer"));
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let move_preview = glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        canvas,
+        move |_: &gtk::EventControllerMotion, x: f64, y: f64| {
+            if let Some(chrome) = chrome(&window) {
+                chrome.update_placement_preview(&canvas, x, y);
+            }
+        }
+    );
+    pointer.connect_enter(move_preview.clone());
+    pointer.connect_motion(move_preview);
+    pointer.connect_leave(glib::clone!(
+        #[weak]
+        window,
+        move |_| if let Some(chrome) = chrome(&window) {
+            chrome.hide_placement_preview();
+        }
+    ));
+    canvas.add_controller(pointer);
+
     let placement = gtk::GestureClick::new();
     placement.set_button(gdk::BUTTON_PRIMARY);
     placement.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -163,9 +193,11 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
             };
             let pending = chrome.take_placement();
             chrome.clear_candidates();
-            if let Some(key) = pending {
+            if let Some(strokes) = pending {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                place_component(&window, &canvas, key, x, y);
+                place_component(&window, &canvas, x, y, move |engine, pos| {
+                    Ok(engine.insert_prepared_classroom_component(strokes, pos))
+                });
             }
         }
     ));
@@ -185,7 +217,9 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
             let Ok(component) = value.get::<ComponentDrag>() else {
                 return false;
             };
-            place_component(&window, &canvas, component.0, x, y);
+            place_component(&window, &canvas, x, y, |engine, pos| {
+                engine.insert_classroom_component(component.0, pos, component_width(engine))
+            });
             if let Some(chrome) = chrome(&window) {
                 chrome.close_kind(Drawer::Catalog);
             }
@@ -195,7 +229,17 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
     canvas.add_controller(catalog_drop);
 }
 
-fn place_component(window: &RnAppWindow, canvas: &RnCanvas, key: &str, x: f64, y: f64) {
+pub(super) fn component_width(engine: &Engine) -> f64 {
+    160. / engine.camera.total_zoom().max(0.2)
+}
+
+fn place_component(
+    window: &RnAppWindow,
+    canvas: &RnCanvas,
+    x: f64,
+    y: f64,
+    insert: impl FnOnce(&mut Engine, Vector2) -> anyhow::Result<WidgetFlags>,
+) {
     let result = {
         let mut engine = canvas.engine_mut();
         let pos = engine
@@ -203,8 +247,7 @@ fn place_component(window: &RnAppWindow, canvas: &RnCanvas, key: &str, x: f64, y
             .transform()
             .inverse()
             .transform_point2(Vector2::new(x, y));
-        let width = 160. / engine.camera.total_zoom().max(0.2);
-        engine.insert_classroom_component(key, pos, width)
+        insert(&mut engine, pos)
     };
     match result {
         Ok(flags) => {

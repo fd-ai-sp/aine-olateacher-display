@@ -1,5 +1,5 @@
 use super::{
-    SelectorStyle,
+    ResizeCorner, SelectorStyle,
     geometry_fit::{self, Figure, Fit},
 };
 
@@ -26,6 +26,7 @@ const FRAME_COLOR: Color = Color::rgb8(0x2e, 0x8d, 0x72);
 const HANDLE_COLOR: Color = Color::rgb8(0x11, 0x70, 0x56);
 const HANDLE_FILL: Color = Color::rgb8(0xff, 0xfe, 0xf8);
 pub(super) const HANDLE_HIT_RADIUS: f64 = 24.;
+pub(super) const GROUP_HANDLE_HIT_RADIUS: f64 = 10.;
 const ROTATE_OFFSET: f64 = 28.;
 pub(super) const ROTATE_DRAW_EXTENT: f64 = ROTATE_OFFSET + 12.;
 
@@ -56,13 +57,28 @@ pub(super) fn rotation_handle(
     zoom: f64,
     vertices: &[Vector2],
 ) -> Option<BoundingSphere> {
-    // A circle exposes one handle for its radius. The other shapes can also rotate.
-    (vertices.len() > 1).then(|| {
+    // A circle exposes just its radius. Groups and the other shapes can rotate.
+    (vertices.len() != 1).then(|| {
         BoundingSphere::new(
             Vector2::new(bounds.center().x, bounds.maxs.y + ROTATE_OFFSET / zoom),
             HANDLE_HIT_RADIUS / zoom,
         )
     })
+}
+
+pub(super) fn group_handles(bounds: Aabb) -> [(ResizeCorner, Vector2); 4] {
+    [
+        (ResizeCorner::TopLeft, bounds.mins),
+        (
+            ResizeCorner::TopRight,
+            Vector2::new(bounds.maxs.x, bounds.mins.y),
+        ),
+        (
+            ResizeCorner::BottomLeft,
+            Vector2::new(bounds.mins.x, bounds.maxs.y),
+        ),
+        (ResizeCorner::BottomRight, bounds.maxs),
+    ]
 }
 
 pub(super) fn draw_shape_selection(
@@ -75,10 +91,19 @@ pub(super) fn draw_shape_selection(
     let mut outline = StrokeStyle::new();
     outline.set_dash_pattern(vec![7. / zoom, 6. / zoom]);
     cx.stroke_styled(frame.to_kurbo_rect(), &FRAME_COLOR, 1.5 / zoom, &outline);
-    for &vertex in vertices {
-        let node = kurbo::Circle::new(vertex.to_kurbo_point(), 6.8 / zoom);
+    let mut draw_handle = |pos: Vector2, radius: f64, outline_width: f64| {
+        let node = kurbo::Circle::new(pos.to_kurbo_point(), radius / zoom);
         cx.fill(node, &HANDLE_FILL);
-        cx.stroke(node, &HANDLE_COLOR, 2.4 / zoom);
+        cx.stroke(node, &HANDLE_COLOR, outline_width / zoom);
+    };
+    if vertices.is_empty() {
+        for (_, pos) in group_handles(bounds) {
+            draw_handle(pos, 5., 2.);
+        }
+    } else {
+        for &vertex in vertices {
+            draw_handle(vertex, 6.8, 2.4);
+        }
     }
     if let Some(handle) = rotation_handle(bounds, zoom, vertices) {
         let center = handle.center.to_kurbo_point();
@@ -502,6 +527,73 @@ mod tests {
 
     fn frame() -> Aabb {
         Aabb::new_positive(Vector2::new(8., 8.), Vector2::new(180., 160.))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn classroom_grid_selection_draws_and_moves_the_visible_handles() {
+        use crate::{DrawableOnDoc, Image, engine::EngineView, pens::PenStyle};
+
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let _ = engine.change_pen_style(PenStyle::Selector);
+        let _ = engine
+            .insert_classroom_component("grid", Vector2::new(135., 135.), 130.)
+            .unwrap();
+        let keys = engine.store.selection_keys_as_rendered();
+        assert!(keys.len() > 1);
+        let Some(bounds) = engine.store.bounds_for_strokes(&keys) else {
+            panic!("the inserted grid must have bounds");
+        };
+        let Pen::Selector(selector) = engine.penholder.current_pen_mut() else {
+            panic!("the selected grid uses the selector");
+        };
+        let selector = selector.clone();
+        let image = {
+            let view = EngineView {
+                tasks_tx: engine.engine_tasks_tx(),
+                config: &engine.config.read(),
+                document: &engine.document,
+                store: &engine.store,
+                camera: &engine.camera,
+                #[cfg(feature = "ui")]
+                audioplayer: &None,
+                animation: &engine.animation,
+            };
+            let area = Aabb::new_positive(Vector2::ZERO, Vector2::splat(300.));
+            Image::gen_with_piet(|cx| selector.draw_on_doc(cx, &view), area, 1.).unwrap()
+        };
+        let pixels = image.data.as_ref();
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|p| p[3] > 180 && p[1] > p[2] && p[2] > p[0]),
+            "grid selection must paint the same green as individual figures"
+        );
+        assert!(
+            !pixels
+                .chunks_exact(4)
+                .any(|p| p[3] > 70 && p[2] > p[1].saturating_add(20)),
+            "grid selection must avoid the blue native highlight"
+        );
+        drag(
+            &mut engine,
+            bounds.maxs,
+            bounds.maxs + Vector2::new(40., 35.),
+        );
+        let grown = engine.store.bounds_for_strokes(&keys).unwrap();
+        assert!(grown.extents().x > bounds.extents().x + 20.);
+        assert!(grown.mins.distance(bounds.mins) < 1.);
+        let center = grown.center();
+        let grip = Vector2::new(center.x, grown.maxs.y + 28.);
+        drag(
+            &mut engine,
+            grip,
+            center + Vector2::new(-(grip.y - center.y), 0.),
+        );
+        let rotated = engine.store.bounds_for_strokes(&keys).unwrap();
+        assert!(rotated.extents().x < grown.extents().x);
+        assert!(rotated.extents().y > grown.extents().y);
     }
 
     #[test]

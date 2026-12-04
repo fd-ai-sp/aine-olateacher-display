@@ -25,6 +25,29 @@ fn iterate() {
     }
 }
 
+fn capture_preview(window: &RnAppWindow, name: &str) {
+    let Some(directory) = std::env::var_os("OLA_TEST_PREVIEWS") else {
+        return;
+    };
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    iterate();
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(window)).snapshot(
+        &snapshot,
+        f64::from(window.width()),
+        f64::from(window.height()),
+    );
+    let node = snapshot
+        .to_node()
+        .expect("a mapped native window can be captured");
+    window
+        .renderer()
+        .unwrap()
+        .render_texture(&node, None)
+        .save_to_png(std::path::PathBuf::from(directory).join(name))
+        .unwrap();
+}
+
 fn popover(anchor: &impl IsA<gtk::Button>) -> gtk::Box {
     let window = anchor
         .as_ref()
@@ -173,6 +196,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         BrushStyle::Marker
     );
     brush.emit_clicked();
+    capture_preview(&window, "feedback-marker-native.png");
     press(&popover(&brush), "纹理笔");
     brush.emit_clicked();
     press(&popover(&brush), "粗线");
@@ -288,8 +312,129 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     );
     more.emit_clicked();
     exercise_geometry(&window);
-    window.destroy();
+    exercise_paper(&window, &more);
+    more.emit_clicked();
+    exercise_component_preview(&window);
+    exercise_exit(&window);
     iterate();
+}
+
+fn exercise_exit(window: &RnAppWindow) {
+    let exit = named(window, "ola-exit-trigger");
+    assert!(exit.child().unwrap().is::<gtk::Image>());
+    let divider = exit.prev_sibling().unwrap();
+    assert!(divider.is::<gtk::Separator>());
+    let redo = window.overlays().penpicker().redo_button();
+    assert_eq!(divider.prev_sibling().as_ref(), Some(redo.upcast_ref()));
+
+    let canvas = window.active_tab_canvas().unwrap();
+    let root =
+        std::env::var_os("BOARD_WORK").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let scratch = tempfile::tempdir_in(root).unwrap();
+    let path = scratch.path().join("随堂板书.rnote");
+    let original = futures::executor::block_on(
+        rnote_engine::Engine::default().save_as_rnote_bytes("随堂板书.rnote".into()),
+    )
+    .unwrap()
+    .unwrap();
+    std::fs::write(&path, &original).unwrap();
+    canvas.set_output_file(Some(gio::File::for_path(&path)));
+    canvas.set_unsaved_changes(true);
+    exit.emit_clicked();
+    iterate();
+    let dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(window).unwrap();
+    assert!(dialog.has_css_class("ola-exit-dialog"));
+    assert_eq!(dialog.title().as_str(), "退出欧拉白板");
+    assert!(widgets(&dialog).into_iter().any(|w| {
+        w.downcast::<gtk::Button>()
+            .is_ok_and(|button| button.label().as_deref() == Some("保存并退出"))
+    }));
+    capture_preview(window, "feedback-exit-native.png");
+    press(&dialog, "取消");
+    iterate();
+    assert!(window.is_visible() && canvas.unsaved_changes());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    exit.emit_clicked();
+    iterate();
+    let dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(window).unwrap();
+    press(&dialog, "保存并退出");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while window.is_visible() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        iterate();
+    }
+    assert!(!window.is_visible());
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(saved, original);
+    assert!(
+        futures::executor::block_on(rnote_engine::engine::EngineSnapshot::load_from_rnote_bytes(
+            saved
+        ))
+        .is_ok()
+    );
+}
+
+fn exercise_paper(window: &RnAppWindow, more: &gtk::Button) {
+    use rnote_engine::document::background::PatternStyle;
+
+    let canvas = window.active_tab_canvas().unwrap();
+    let previous = canvas.engine_ref().document.config.background;
+    more.emit_clicked();
+    press(&popover(more), "底板设置");
+    press(&popover(more), "横线");
+    capture_preview(window, "feedback-paper-native.png");
+    assert_eq!(
+        canvas.engine_ref().document.config.background.pattern,
+        PatternStyle::Lines
+    );
+    assert_ne!(previous.pattern, PatternStyle::Lines);
+    assert!(!window.split_view().shows_sidebar());
+    gio::prelude::ActionGroupExt::activate_action(window, "open-settings", None);
+    assert!(!window.split_view().shows_sidebar());
+    assert!(popover(more).is_visible());
+    press(&popover(more), "恢复欧拉底板");
+    assert_eq!(
+        canvas.engine_ref().document.config.background.pattern,
+        PatternStyle::Dots
+    );
+}
+
+fn exercise_component_preview(window: &RnAppWindow) {
+    let canvas = window.active_tab_canvas().unwrap();
+    let controllers = canvas.observe_controllers();
+    let pointer = (0..controllers.n_items())
+        .filter_map(|i| {
+            controllers
+                .item(i)?
+                .downcast::<gtk::EventControllerMotion>()
+                .ok()
+        })
+        .find(|c| c.name().as_deref() == Some("ola-component-pointer"))
+        .expect("the board handles component hover");
+    let preview = widgets(window)
+        .into_iter()
+        .find(|w| w.widget_name() == "ola-component-preview")
+        .unwrap();
+    press(window, "组件库");
+    press(window, "正方形");
+    let move_to = |x: f64, y: f64| {
+        pointer.emit_by_name::<()>("motion", &[&x, &y]);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        iterate();
+        preview.compute_bounds(window).unwrap()
+    };
+    let first = move_to(180., 125.);
+    assert!(preview.is_visible() && first.width() > 70.);
+    let second = move_to(244., 171.);
+    assert!((second.x() - first.x() - 64.).abs() < 2.);
+    assert!((second.y() - first.y() - 46.).abs() < 2.);
+    pointer.emit_by_name::<()>("leave", &[]);
+    assert!(!preview.is_visible());
+    let _ = move_to(244., 171.);
+    press(window, "取消");
+    let _ = move_to(180., 125.);
+    assert!(!preview.is_visible());
 }
 
 fn exercise_geometry(window: &RnAppWindow) {

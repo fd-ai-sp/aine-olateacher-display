@@ -6,7 +6,7 @@
 @define-color ola-line #d6dfd6;
 @define-color ola-soft #e3f2e9;
 
-.ola-editor, .ola-panel { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; color: @ola-ink; }
+.ola-editor, .ola-panel, .ola-exit-dialog { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; color: @ola-ink; }
 .ola-editor.csd { margin: 0; box-shadow: none; border-radius: 0; }
 .ola-editor .ola-workspace, .ola-editor .canvas_scroller {
   background-color: @ola-paper;
@@ -243,6 +243,45 @@
   border-color: @ola-teal;
 }
 .ola-panel button.suggested-action:hover, .ola-editor button.ola-primary:hover { background: #104b3d; }
+.ola-exit-card {
+  background: @ola-chrome;
+  padding: 19px;
+  border-radius: 19px;
+}
+.ola-exit-badge {
+  background: #eaf2e9;
+  border-radius: 10px;
+  padding: 10px;
+}
+.ola-exit-title { font-size: 21px; font-weight: 750; }
+.ola-exit-note { font-size: 14px; }
+.ola-exit-document {
+  padding: 9px 11px;
+  background: #eaf2e9;
+  border-radius: 8px;
+  font-weight: 650;
+}
+.ola-exit-card button {
+  min-height: 35px;
+  padding: 0 6px;
+  border: 1px solid #c8d9cb;
+  border-radius: 9px;
+  background: @ola-chrome;
+  color: @ola-ink;
+  font-weight: 650;
+}
+.ola-exit-card button:hover { background: #f0f5ef; }
+.ola-exit-card button.ola-exit-discard {
+  color: #a2482a;
+  border-color: #b45f40;
+}
+.ola-exit-card button.ola-exit-discard:hover { background: #faeee6; }
+.ola-exit-card button.ola-exit-save {
+  color: white;
+  border-color: @ola-teal;
+  background: @ola-teal;
+}
+.ola-exit-card button.ola-exit-save:hover { background: #104b3d; }
 
 .ola-drive-nav, .ola-drive-filters, .ola-drive-footer, .ola-drive-status { margin: 0 18px; }
 .ola-drive-nav > label { font-size: 15px; font-weight: 700; }
@@ -381,7 +420,7 @@
 }
 .ola-mini-pop .ola-menu-back { min-height: 32px; padding: 0 5px; border-radius: 6px; }
 .ola-mini-pop .ola-popup-caption { font-weight: 700; margin: 2px 5px; }
-.ola-mini-pop .ola-width-sample { background: #184234; border-radius: 12px; }
+.ola-mini-pop .ola-width-value { font-size: 11px; font-weight: 600; padding-bottom: 2px; }
 .ola-mini-pop .ola-tool-setting { min-height: 38px; }
 .ola-mini-pop .ola-tool-setting dropdown > button {
   border-color: #ccd9cf;

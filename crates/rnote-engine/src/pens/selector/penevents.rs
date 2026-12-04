@@ -99,13 +99,13 @@ impl Selector {
                         let handle = vertices.iter().position(|p| {
                             p.distance(element.pos) <= classroom::HANDLE_HIT_RADIUS / zoom
                         });
-                        let rotate_node = if vertices.is_empty() {
+                        let rotate_node = if cfg!(windows) || !vertices.is_empty() {
+                            classroom::rotation_handle(*selection_bounds, zoom, &vertices)
+                        } else {
                             Some(Self::rotate_node_sphere(
                                 *selection_bounds,
                                 engine_view.camera,
                             ))
-                        } else {
-                            classroom::rotation_handle(*selection_bounds, zoom, &vertices)
                         };
                         if let Some(index) = handle {
                             *modify_state = ModifyState::GeometryHandle(index);
@@ -137,21 +137,22 @@ impl Selector {
                                 current_rotation_angle: rotation_angle,
                             };
                         } else if vertices.is_empty()
-                            && let Some(from_corner) = [
-                                ResizeCorner::TopLeft,
-                                ResizeCorner::TopRight,
-                                ResizeCorner::BottomLeft,
-                                ResizeCorner::BottomRight,
-                            ]
-                            .into_iter()
-                            .find(|&corner| {
-                                Self::resize_node_bounds(
-                                    corner,
-                                    *selection_bounds,
-                                    engine_view.camera,
-                                )
-                                .contains_local_point(element.pos)
-                            })
+                            && let Some(from_corner) = classroom::group_handles(*selection_bounds)
+                                .into_iter()
+                                .find_map(|(corner, pos)| {
+                                    let hit = if cfg!(windows) {
+                                        pos.distance(element.pos)
+                                            <= classroom::GROUP_HANDLE_HIT_RADIUS / zoom
+                                    } else {
+                                        Self::resize_node_bounds(
+                                            corner,
+                                            *selection_bounds,
+                                            engine_view.camera,
+                                        )
+                                        .contains_local_point(element.pos)
+                                    };
+                                    hit.then_some(corner)
+                                })
                         {
                             *modify_state = ModifyState::Resize {
                                 from_corner,

@@ -90,6 +90,7 @@ impl RnSidebar {
         self.imp().appmenu.get()
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn sidebar_stack(&self) -> adw::ViewStack {
         self.imp().sidebar_stack.get()
     }

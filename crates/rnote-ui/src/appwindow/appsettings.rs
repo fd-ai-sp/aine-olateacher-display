@@ -29,6 +29,7 @@ impl RnAppWindow {
             }
         ));
 
+        #[cfg(not(windows))]
         app_settings
             .bind("sidebar-show", &self.split_view(), "show-sidebar")
             .get_no_changes()

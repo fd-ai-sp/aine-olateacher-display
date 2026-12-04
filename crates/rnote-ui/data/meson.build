@@ -168,6 +168,7 @@ rnote_ui_gresources_icons_files = files(
     'classroom/icons/ola-shape-symbolic.svg',
     'classroom/icons/ola-undo-symbolic.svg',
     'classroom/icons/ola-redo-symbolic.svg',
+    'classroom/icons/ola-exit-symbolic.svg',
     'classroom/icons/ola-plus-symbolic.svg',
     'classroom/icons/ola-minus-symbolic.svg',
     'classroom/icons/ola-left-symbolic.svg',

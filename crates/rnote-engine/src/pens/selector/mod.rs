@@ -317,7 +317,9 @@ impl DrawableOnDoc for Selector {
                     selection,
                     engine_view.config.pens_config.selector_config.style,
                 );
-                if handles.len() > 1 {
+                if (cfg!(windows) || !handles.is_empty())
+                    && classroom::rotation_handle(*selection_bounds, total_zoom, &handles).is_some()
+                {
                     bounds.maxs.y =
                         selection_bounds.maxs.y + classroom::ROTATE_DRAW_EXTENT / total_zoom;
                 }
@@ -455,7 +457,7 @@ impl DrawableOnDoc for Selector {
                     selection,
                     engine_view.config.pens_config.selector_config.style,
                 );
-                if !handles.is_empty() {
+                if cfg!(windows) || !handles.is_empty() {
                     classroom::draw_shape_selection(cx, *selection_bounds, &handles, total_zoom);
                     return cx.restore().map_err(|e| anyhow::anyhow!("{e:?}"));
                 }

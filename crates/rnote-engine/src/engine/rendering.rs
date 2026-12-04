@@ -162,7 +162,7 @@ impl Engine {
         &self,
         snapshot: &gtk4::Snapshot,
         surface_bounds: p2d::bounding_volume::Aabb,
-        draw_page_shadow: bool,
+        paper_fills_viewport: bool,
     ) -> anyhow::Result<()> {
         use crate::engine::visual_debug;
         use crate::engine_view;
@@ -176,7 +176,9 @@ impl Engine {
         snapshot.save();
         snapshot.transform(Some(&camera_transform));
 
-        if draw_page_shadow {
+        if paper_fills_viewport {
+            self.draw_background_to_gtk_snapshot(snapshot, viewport)?;
+        } else {
             self.draw_document_shadow_to_gtk_snapshot(snapshot);
         }
 
@@ -192,7 +194,11 @@ impl Engine {
             snapshot.push_blend(gtk4::gsk::BlendMode::Multiply);
         }
 
-        self.draw_background_to_gtk_snapshot(snapshot)?;
+        // Even on the full-viewport classroom paper, highlighters need the
+        // paper as their lower blend layer inside the document.
+        if !paper_fills_viewport || !highlighter_keys.is_empty() {
+            self.draw_background_to_gtk_snapshot(snapshot, doc_bounds)?;
+        }
         self.draw_format_borders_to_gtk_snapshot(snapshot)?;
 
         // bottom image in blend (regular content)
@@ -275,20 +281,22 @@ impl Engine {
     }
 
     #[cfg(feature = "ui")]
-    fn draw_background_to_gtk_snapshot(&self, snapshot: &gtk4::Snapshot) -> anyhow::Result<()> {
+    fn draw_background_to_gtk_snapshot(
+        &self,
+        snapshot: &gtk4::Snapshot,
+        bounds: Aabb,
+    ) -> anyhow::Result<()> {
         use crate::ext::{GdkRGBAExt, GrapheneRectExt};
         use gtk4::{gdk, graphene, gsk, prelude::*};
 
-        let doc_bounds = self.document.bounds();
-
-        snapshot.push_clip(&graphene::Rect::from_p2d_aabb(doc_bounds));
+        snapshot.push_clip(&graphene::Rect::from_p2d_aabb(bounds));
 
         // Fill with background color just in case there is any space left between the tiles
         snapshot.append_node(
             gsk::ColorNode::new(
                 &gdk::RGBA::from_compose_color(self.document.config.background.color),
                 //&gdk::RGBA::RED,
-                &graphene::Rect::from_p2d_aabb(doc_bounds),
+                &graphene::Rect::from_p2d_aabb(bounds),
             )
             .upcast(),
         );

@@ -1,5 +1,5 @@
 // Imports
-use crate::{RnMainHeader, RnOverlays, RnSidebar, config, dialogs};
+use crate::{RnMainHeader, RnOverlays, RnSidebar, config};
 use adw::{prelude::*, subclass::prelude::*};
 use gettextrs::gettext;
 use gtk4::{
@@ -400,7 +400,7 @@ impl WindowImpl for RnAppWindow {
                             #[weak]
                             appwindow,
                             async move {
-                                dialogs::dialog_close_window(&appwindow).await;
+                                appwindow.confirm_close().await;
                             }
                         ));
                     } else {
@@ -421,7 +421,7 @@ impl WindowImpl for RnAppWindow {
                 #[weak(rename_to=appwindow)]
                 obj,
                 async move {
-                    dialogs::dialog_close_window(&appwindow).await;
+                    appwindow.confirm_close().await;
                 }
             ));
         } else {

@@ -7,6 +7,8 @@ mod classroom_chrome;
 #[cfg(windows)]
 mod classroom_cloud;
 #[cfg(windows)]
+mod classroom_exit;
+#[cfg(windows)]
 mod classroom_login;
 #[cfg(windows)]
 mod classroom_tools;
@@ -322,6 +324,13 @@ impl RnAppWindow {
         let app_icon_theme =
             IconTheme::for_display(&<Self as gtk4::prelude::WidgetExt>::display(self));
         app_icon_theme.add_resource_path((String::from(config::APP_IDPATH) + "icons").as_str());
+    }
+
+    pub(crate) async fn confirm_close(&self) {
+        #[cfg(windows)]
+        classroom_exit::confirm_close(self).await;
+        #[cfg(not(windows))]
+        dialogs::dialog_close_window(self).await;
     }
 
     /// Called to close the window

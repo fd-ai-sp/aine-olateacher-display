@@ -491,7 +491,7 @@ mod imp {
                 self.engine.borrow().draw_to_gtk_snapshot(
                     snapshot,
                     obj.bounds(),
-                    !obj.has_css_class("ola-board-view"),
+                    obj.has_css_class("ola-board-view"),
                 )?;
 
                 // pop the clip

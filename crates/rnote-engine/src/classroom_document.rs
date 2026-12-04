@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use p2d::{glamx::DAffine2, math::Vector2};
 use rnote_compose::{
-    Color, Constraints, PenEvent, Style,
+    Color, Constraints, PenEvent, Style, Transformable,
     builders::{PenPathBuilderType, buildable::BuilderProgress},
     penpath::{Element, PenPath},
     shapes::{
@@ -503,23 +503,41 @@ impl Engine {
         center: Vector2,
         width: f64,
     ) -> Result<crate::WidgetFlags> {
-        let shapes = classroom_component_shapes(key, center, width)?;
+        let preview = self.prepare_classroom_component(key, width)?;
+        Ok(self.insert_prepared_classroom_component(preview, center))
+    }
+
+    /// Prepare the native strokes at the origin so a placement preview and its
+    /// final insertion share one geometry, style and texture seed.
+    pub fn prepare_classroom_component(&self, key: &str, width: f64) -> Result<Vec<ShapeStroke>> {
+        let shapes = classroom_component_shapes(key, Vector2::ZERO, width)?;
         let style = {
-            let mut config = self.config.write();
-            let shaper = &mut config.pens_config.shaper_config;
+            let mut shaper = self.config.read().pens_config.shaper_config.clone();
             shaper.new_style_seeds();
             shaper.gen_style_for_current_options()
         };
-        let strokes = shapes
+        Ok(shapes
             .into_iter()
-            .map(|shape| {
+            .map(|shape| ShapeStroke::new(shape, style.clone()))
+            .collect())
+    }
+
+    pub fn insert_prepared_classroom_component(
+        &mut self,
+        prepared: Vec<ShapeStroke>,
+        center: Vector2,
+    ) -> crate::WidgetFlags {
+        let strokes = prepared
+            .into_iter()
+            .map(|mut stroke| {
+                stroke.shape.translate(center);
                 (
-                    Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())),
+                    Stroke::ShapeStroke(ShapeStroke::new(stroke.shape, stroke.style)),
                     None,
                 )
             })
             .collect();
-        Ok(self.import_generated_content(strokes, false))
+        self.import_generated_content(strokes, false)
     }
 }
 
