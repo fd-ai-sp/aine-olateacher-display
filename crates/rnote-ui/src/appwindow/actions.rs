@@ -286,6 +286,8 @@ impl RnAppWindow {
         ));
 
         // Toggle Tabs Overview
+        #[cfg(windows)]
+        action_toggle_overview.set_enabled(false);
         action_toggle_overview.connect_activate(clone!(
             #[weak(rename_to=appwindow)]
             self,
@@ -309,8 +311,13 @@ impl RnAppWindow {
             #[weak(rename_to=appwindow)]
             self,
             move |_, _| {
-                let wrapper = appwindow.new_canvas_wrapper();
-                appwindow.append_wrapper_new_tab(&wrapper);
+                #[cfg(windows)]
+                gio::prelude::ActionGroupExt::activate_action(&appwindow, "new-doc", None);
+                #[cfg(not(windows))]
+                {
+                    let wrapper = appwindow.new_canvas_wrapper();
+                    appwindow.append_wrapper_new_tab(&wrapper);
+                }
             }
         ));
 
@@ -847,10 +854,19 @@ impl RnAppWindow {
                     #[weak]
                     appwindow,
                     async move {
-                        let Some(canvas) = appwindow.active_tab_canvas() else {
-                            return;
-                        };
-                        dialogs::dialog_new_doc(&appwindow, &canvas).await;
+                        #[cfg(windows)]
+                        {
+                            let _ = super::classroom::replace_board(
+                                &appwindow,
+                                super::classroom_exit::BoardChange::New,
+                                async |_| Ok(Some(Default::default())),
+                            )
+                            .await;
+                        }
+                        #[cfg(not(windows))]
+                        if let Some(canvas) = appwindow.active_tab_canvas() {
+                            dialogs::dialog_new_doc(&appwindow, &canvas).await;
+                        }
                     }
                 ));
             }

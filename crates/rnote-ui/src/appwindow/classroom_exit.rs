@@ -6,10 +6,29 @@ use gtk4::{self as gtk, glib, pango};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
-enum ExitChoice {
+enum SaveChoice {
     Cancel,
     Discard,
     Save,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BoardChange {
+    Open,
+    Import,
+    New,
+    Exit,
+}
+
+impl BoardChange {
+    fn prompt(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Open => ("打开板书", "folder", "保存并打开"),
+            Self::Import => ("导入板书", "folder", "保存并导入"),
+            Self::New => ("新建板书", "plus", "保存并新建"),
+            Self::Exit => ("退出欧拉白板", "exit", "保存并退出"),
+        }
+    }
 }
 
 pub(super) async fn confirm_close(window: &RnAppWindow) {
@@ -26,25 +45,40 @@ pub(super) async fn confirm_close(window: &RnAppWindow) {
             canvas.unsaved_changes().then_some(canvas)
         })
         .collect();
-    let close = if documents.is_empty() {
-        true
-    } else {
-        match ask(window, &documents).await {
-            ExitChoice::Cancel => false,
-            ExitChoice::Discard => true,
-            ExitChoice::Save => save_documents(window, &documents).await,
-        }
-    };
-    if close {
+    if confirm_save(window, &documents, BoardChange::Exit).await {
         window.close_force();
     } else {
         window.imp().close_in_progress.set(false);
     }
 }
 
-async fn ask(window: &RnAppWindow, documents: &[RnCanvas]) -> ExitChoice {
+/// Prompt only for dirty boards, and proceed after a successful save or explicit discard.
+pub(super) async fn confirm_save(
+    window: &RnAppWindow,
+    documents: &[RnCanvas],
+    change: BoardChange,
+) -> bool {
+    if documents.is_empty() {
+        return true;
+    }
+    match ask(window, documents, change).await {
+        SaveChoice::Cancel => false,
+        SaveChoice::Discard => true,
+        SaveChoice::Save => {
+            // Keep the board and its tools from accepting edits while its snapshot is written.
+            let content = window.overview();
+            content.set_sensitive(false);
+            let saved = save_documents(window, documents).await;
+            content.set_sensitive(true);
+            saved
+        }
+    }
+}
+
+async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) -> SaveChoice {
+    let (title_text, symbol, save_text) = change.prompt();
     let dialog = adw::Dialog::builder()
-        .title("退出欧拉白板")
+        .title(title_text)
         .content_width(400)
         .build();
     dialog.add_css_class("ola-exit-dialog");
@@ -54,9 +88,9 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas]) -> ExitChoice {
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     badge.add_css_class("ola-exit-badge");
-    badge.append(&icon("exit", 26));
+    badge.append(&icon(symbol, 26));
     heading.append(&badge);
-    let title = gtk::Label::new(Some("退出欧拉白板"));
+    let title = gtk::Label::new(Some(title_text));
     title.add_css_class("ola-exit-title");
     heading.append(&title);
     card.append(&heading);
@@ -98,11 +132,11 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas]) -> ExitChoice {
 
     let choices = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     choices.set_homogeneous(true);
-    let picked = Rc::new(Cell::new(ExitChoice::Cancel));
+    let picked = Rc::new(Cell::new(SaveChoice::Cancel));
     for (label, style, choice) in [
-        ("取消", "ola-exit-cancel", ExitChoice::Cancel),
-        ("不保存", "ola-exit-discard", ExitChoice::Discard),
-        ("保存并退出", "ola-exit-save", ExitChoice::Save),
+        ("取消", "ola-exit-cancel", SaveChoice::Cancel),
+        ("不保存", "ola-exit-discard", SaveChoice::Discard),
+        (save_text, "ola-exit-save", SaveChoice::Save),
     ] {
         let button = gtk::Button::with_label(label);
         button.add_css_class(style);
@@ -128,7 +162,7 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas]) -> ExitChoice {
         }
     });
     dialog.present(Some(window));
-    receive.await.unwrap_or(ExitChoice::Cancel)
+    receive.await.unwrap_or(SaveChoice::Cancel)
 }
 
 async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas]) -> bool {
@@ -137,10 +171,14 @@ async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas]) -> bool {
             window.overlays().progressbar_start_pulsing();
             let result = canvas.save_document_to_file(&file).await;
             window.overlays().progressbar_finish();
-            if let Err(error) = result {
-                tracing::error!(%error, "Saving board before exit failed");
-                window.overlays().dispatch_toast_error("保存板书失败");
-                return false;
+            match result {
+                Ok(true) => (),
+                Ok(false) => return false,
+                Err(error) => {
+                    tracing::error!(%error, "Saving board before switching or exiting failed");
+                    window.overlays().dispatch_toast_error("保存板书失败");
+                    return false;
+                }
             }
         } else {
             dialogs::export::dialog_save_doc_as(window, canvas).await;

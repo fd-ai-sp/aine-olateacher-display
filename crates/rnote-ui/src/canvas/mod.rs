@@ -87,6 +87,8 @@ mod imp {
         pub(crate) animation_callback_id: RefCell<Option<gtk4::TickCallbackId>>,
 
         pub(crate) output_file: RefCell<Option<gio::File>>,
+        #[cfg(windows)]
+        pub(super) classroom_board_title: RefCell<Option<String>>,
         pub(crate) output_file_watcher_task: RefCell<Option<glib::JoinHandle<()>>>,
         pub(crate) output_file_modified_toast_singleton: glib::WeakRef<adw::Toast>,
         pub(crate) locked_tool_toast_singleton: glib::WeakRef<adw::Toast>,
@@ -188,6 +190,8 @@ mod imp {
                 animation_callback_id: RefCell::new(None),
 
                 output_file: RefCell::new(None),
+                #[cfg(windows)]
+                classroom_board_title: RefCell::new(None),
                 output_file_watcher_task: RefCell::new(None),
                 // is automatically updated whenever the output file changes.
                 output_file_modified_toast_singleton: glib::WeakRef::new(),
@@ -1048,7 +1052,7 @@ impl RnCanvas {
 
     /// The document title for display. Can be used to get a string as the basename of the existing / a new save file.
     ///
-    /// When there is no output-file, falls back to the "New document" string
+    /// A cloud board has a display name without a local save path.
     pub(crate) fn doc_title_display(&self) -> String {
         self.output_file()
             .map(|f| {
@@ -1056,7 +1060,18 @@ impl RnCanvas {
                     .and_then(|t| Some(t.file_stem()?.to_string_lossy().to_string()))
                     .unwrap_or_else(|| gettext("- invalid file name -"))
             })
-            .unwrap_or_else(|| OUTPUT_FILE_NEW_TITLE.to_string())
+            .unwrap_or_else(|| {
+                #[cfg(windows)]
+                if let Some(title) = self.imp().classroom_board_title.borrow().as_ref() {
+                    return title.clone();
+                }
+                OUTPUT_FILE_NEW_TITLE.to_string()
+            })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_classroom_board_title(&self, title: String) {
+        self.imp().classroom_board_title.replace(Some(title));
     }
 
     /// The document folder path for display. To get the actual path, use output-file

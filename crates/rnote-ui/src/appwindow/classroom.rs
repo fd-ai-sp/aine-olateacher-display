@@ -1,5 +1,6 @@
 use super::classroom_chrome::{Chrome, Drawer, icon};
-use crate::{RnAppWindow, RnCanvas};
+use super::classroom_exit::{self, BoardChange};
+use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper};
 use adw::{prelude::*, subclass::prelude::ObjectSubclassIsExt};
 use gtk4::{self as gtk, gdk, glib};
 use p2d::math::Vector2;
@@ -102,6 +103,47 @@ pub(super) fn init(window: &RnAppWindow) {
 
 pub(super) fn chrome(window: &RnAppWindow) -> Option<&Chrome> {
     window.imp().classroom.get()
+}
+
+/// Stage the next board before asking about edits. Close the outgoing page only at commit.
+pub(super) async fn replace_board(
+    window: &RnAppWindow,
+    change: BoardChange,
+    load: impl AsyncFnOnce(&RnCanvas) -> anyhow::Result<Option<WidgetFlags>>,
+) -> anyhow::Result<Option<RnCanvasWrapper>> {
+    let state = window.imp();
+    if state.close_in_progress.get() || state.board_switch_in_progress.replace(true) {
+        return Ok(None);
+    }
+
+    let result = async {
+        let wrapper = window.new_canvas_wrapper();
+        let canvas = wrapper.canvas();
+        let Some(flags) = load(&canvas).await? else {
+            return Ok(None);
+        };
+
+        if let Some(page) = window.active_tab_page() {
+            let outgoing = page.child().downcast::<RnCanvasWrapper>().unwrap().canvas();
+            // Let an already-started save settle before deciding whether to prompt.
+            while outgoing.save_in_progress() {
+                glib::timeout_future(Duration::from_millis(40)).await;
+            }
+            if outgoing.unsaved_changes()
+                && !classroom_exit::confirm_save(window, &[outgoing], change).await
+            {
+                return Ok(None);
+            }
+            state.closing_board_for_replacement.set(true);
+            window.close_tab_request(&page);
+        }
+        window.append_wrapper_new_tab(&wrapper);
+        window.handle_widget_flags(flags, &canvas);
+        Ok(Some(wrapper))
+    }
+    .await;
+    state.board_switch_in_progress.set(false);
+    result
 }
 
 pub(super) fn setup_document_defaults(window: &RnAppWindow) {

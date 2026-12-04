@@ -19,6 +19,10 @@ use tracing::{debug, error, trace};
 pub(crate) struct RnAppWindow {
     #[cfg(windows)]
     pub(super) classroom: std::cell::OnceCell<super::classroom_chrome::Chrome>,
+    #[cfg(windows)]
+    pub(super) board_switch_in_progress: Cell<bool>,
+    #[cfg(windows)]
+    pub(crate) closing_board_for_replacement: Cell<bool>,
     pub(crate) engine_config: EngineConfigShared,
     pub(crate) document_config_preset: RefCell<DocumentConfig>,
     pub(crate) pen_sounds: Cell<bool>,
@@ -63,6 +67,10 @@ impl Default for RnAppWindow {
         Self {
             #[cfg(windows)]
             classroom: Default::default(),
+            #[cfg(windows)]
+            board_switch_in_progress: Cell::new(false),
+            #[cfg(windows)]
+            closing_board_for_replacement: Cell::new(false),
             engine_config: EngineConfigShared::default(),
             document_config_preset: RefCell::new(DocumentConfig::default()),
             pen_sounds: Cell::new(true),
@@ -147,6 +155,9 @@ impl ObjectImpl for RnAppWindow {
         }
 
         self.setup_input();
+        #[cfg(windows)]
+        self.overview.set_enable_new_tab(false);
+        #[cfg(not(windows))]
         self.setup_overview();
         self.setup_split_view();
         self.setup_tabbar();
@@ -381,6 +392,10 @@ impl WidgetImpl for RnAppWindow {}
 impl WindowImpl for RnAppWindow {
     fn close_request(&self) -> glib::Propagation {
         let obj = self.obj().to_owned();
+        #[cfg(windows)]
+        if self.board_switch_in_progress.get() {
+            return glib::Propagation::Stop;
+        }
         if self.close_in_progress.get() {
             return glib::Propagation::Stop;
         }
@@ -445,6 +460,10 @@ impl RnAppWindow {
             glib::source::timeout_add_seconds_local(
                 self.autosave_interval_secs.get(),
                 clone!(#[weak(rename_to=appwindow)] obj, #[upgrade_or] glib::ControlFlow::Break, move || {
+                    #[cfg(windows)]
+                    if appwindow.imp().board_switch_in_progress.get() {
+                        return glib::ControlFlow::Continue;
+                    }
                     // save for all tabs opened in the current window that have unsaved changes
                     let tabs = appwindow.get_all_tabs();
 
@@ -521,6 +540,7 @@ impl RnAppWindow {
             .replace(Some(drawing_pad_controller));
     }
 
+    #[cfg(not(windows))]
     fn setup_overview(&self) {
         self.overview.set_view(Some(&self.overlays.tabview()));
 
@@ -539,6 +559,9 @@ impl RnAppWindow {
     }
 
     fn setup_tabbar(&self) {
+        #[cfg(windows)]
+        self.tabbar.set_visible(false);
+        #[cfg(not(windows))]
         self.tabbar.set_view(Some(&self.overlays.tabview()));
     }
 

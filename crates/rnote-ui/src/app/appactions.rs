@@ -58,6 +58,11 @@ impl RnApp {
             #[weak(rename_to = app)]
             self,
             move |_, _| {
+                #[cfg(windows)]
+                if let Some(window) = app.active_window().and_downcast::<crate::RnAppWindow>() {
+                    gio::prelude::ActionGroupExt::activate_action(&window, "new-doc", None);
+                    return;
+                }
                 app.new_appwindow_init_show();
             }
         ));

@@ -26,12 +26,17 @@ fn iterate() {
 }
 
 fn capture_preview(window: &RnAppWindow, name: &str) {
+    capture_preview_at_scale(window, name, 1.);
+}
+
+fn capture_preview_at_scale(window: &RnAppWindow, name: &str, scale: f32) {
     let Some(directory) = std::env::var_os("OLA_TEST_PREVIEWS") else {
         return;
     };
     std::thread::sleep(std::time::Duration::from_millis(60));
     iterate();
     let snapshot = gtk::Snapshot::new();
+    snapshot.scale(scale, scale);
     gtk::WidgetPaintable::new(Some(window)).snapshot(
         &snapshot,
         f64::from(window.width()),
@@ -115,6 +120,13 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     window.set_default_size(1250, 760);
     window.present();
     iterate();
+
+    if std::env::var_os("OLA_TEST_NATIVE_CLOUD").is_some() {
+        exercise_cloud_board(&window);
+        window.close();
+        iterate();
+        return;
+    }
 
     let picker = window.overlays().penpicker();
     let select = picker.selector_toggle();
@@ -331,8 +343,222 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     exercise_paper(&window, &more);
     more.emit_clicked();
     exercise_component_preview(&window);
+    exercise_single_board(&window);
     exercise_exit(&window);
     iterate();
+}
+
+fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        iterate();
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected UI did not appear"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+fn exercise_single_board(window: &RnAppWindow) {
+    let context = glib::MainContext::default();
+    let visible_dialog = || AdwApplicationWindowExt::visible_dialog(window);
+    let root =
+        std::env::var_os("BOARD_WORK").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let scratch = tempfile::tempdir_in(root).unwrap();
+    let path = scratch.path().join("正在讲解.rnote");
+    let original = gio::File::for_path(&path);
+    let canvas = window.active_tab_canvas().unwrap();
+    window.set_autosave(false);
+    assert!(
+        context
+            .block_on(canvas.save_document_to_file(&original))
+            .unwrap()
+    );
+    let original_bytes = std::fs::read(&path).unwrap();
+    canvas.load_in_text("尚未保存的讲解".into(), None).unwrap();
+    assert!(canvas.unsaved_changes());
+
+    let incoming_path = scratch.path().join("下一课.rnote");
+    let mut engine = rnote_engine::Engine::default();
+    engine.document.config.background.pattern =
+        rnote_engine::document::background::PatternStyle::Lines;
+    let incoming_bytes =
+        futures::executor::block_on(engine.save_as_rnote_bytes("下一课.rnote".into()))
+            .unwrap()
+            .unwrap();
+    std::fs::write(&incoming_path, &incoming_bytes).unwrap();
+    let incoming = gio::File::for_path(&incoming_path);
+    let open = |file: &gio::File| {
+        let window = window.clone();
+        let file = file.clone();
+        context.spawn_local(async move { window.open_file_w_dialogs(file, None, true).await })
+    };
+
+    let pending = open(&incoming);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let dialog = loop {
+        iterate();
+        assert_eq!(
+            window.n_tabs_open(),
+            1,
+            "opening a board must not create a second tab"
+        );
+        assert_eq!(window.active_tab_canvas().unwrap(), canvas);
+        if let Some(dialog) = visible_dialog() {
+            break dialog;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "opening must ask before replacing unsaved work"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    };
+    assert!(
+        context.block_on(open(&incoming)).unwrap().is_none(),
+        "another open request must not interrupt the pending prompt"
+    );
+    press(&dialog, "取消");
+    assert!(context.block_on(pending).unwrap().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+    assert!(canvas.unsaved_changes());
+
+    let broken = scratch.path().join("损坏的板书.rnote");
+    std::fs::write(&broken, b"not an rnote file").unwrap();
+    assert!(
+        context
+            .block_on(open(&gio::File::for_path(broken)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(window.active_tab_canvas().unwrap(), canvas);
+    assert!(canvas.unsaved_changes());
+    assert!(visible_dialog().is_none());
+
+    let blocked = scratch.path().join("无法写入.rnote");
+    std::fs::create_dir(&blocked).unwrap();
+    canvas.set_output_file(Some(gio::File::for_path(&blocked)));
+    let pending = open(&incoming);
+    let dialog = wait_for(visible_dialog);
+    press(&dialog, "保存并打开");
+    assert!(context.block_on(pending).unwrap().is_none());
+    assert!(blocked.is_dir());
+    assert_eq!(window.active_tab_canvas().unwrap(), canvas);
+    assert!(canvas.unsaved_changes());
+    canvas.set_output_file(Some(original.clone()));
+
+    let pending = open(&incoming);
+    let dialog = wait_for(visible_dialog);
+    capture_preview(window, "native-classroom-replace-board.png");
+    press(&dialog, "保存并打开");
+    assert!(context.block_on(pending).unwrap().is_some());
+    assert_eq!(window.n_tabs_open(), 1);
+    let new_board = window.active_tab_canvas().unwrap();
+    assert!(new_board.output_file().unwrap().equal(&incoming));
+    assert!(!new_board.unsaved_changes());
+    assert_eq!(
+        new_board.engine_ref().document.config.background.pattern,
+        rnote_engine::document::background::PatternStyle::Lines
+    );
+    assert_eq!(std::fs::read(&incoming_path).unwrap(), incoming_bytes);
+    assert_ne!(std::fs::read(&path).unwrap(), original_bytes);
+
+    assert!(context.block_on(open(&original)).unwrap().is_some());
+    assert!(
+        visible_dialog().is_none(),
+        "a saved board switches without asking"
+    );
+    assert_eq!(window.n_tabs_open(), 1);
+    let current = window.active_tab_canvas().unwrap();
+    assert!(current.output_file().unwrap().equal(&original));
+    current
+        .load_in_text("新建前的临时文字".into(), None)
+        .unwrap();
+    gio::prelude::ActionGroupExt::activate_action(window, "new-tab", None);
+    let dialog = wait_for(visible_dialog);
+    assert_eq!(dialog.title().as_str(), "新建板书");
+    let saved = std::fs::read(&path).unwrap();
+    press(&dialog, "不保存");
+    let blank = wait_for(|| {
+        window
+            .active_tab_canvas()
+            .filter(|canvas| canvas != &current)
+    });
+    assert!(blank.empty());
+    assert_eq!(window.n_tabs_open(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert!(context.block_on(open(&original)).unwrap().is_some());
+}
+
+fn exercise_cloud_board(window: &RnAppWindow) {
+    let visible_dialog = || AdwApplicationWindowExt::visible_dialog(window);
+    window.set_autosave(false);
+    let root =
+        std::env::var_os("BOARD_WORK").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let scratch = tempfile::tempdir_in(root).unwrap();
+    let path = scratch.path().join("正在讲解.rnote");
+    let canvas = window.active_tab_canvas().unwrap();
+    assert!(
+        glib::MainContext::default()
+            .block_on(canvas.save_document_to_file(&gio::File::for_path(&path)))
+            .unwrap()
+    );
+    let original = std::fs::read(&path).unwrap();
+    canvas.load_in_text("还在讲的内容".into(), None).unwrap();
+
+    press(window, "课堂连接");
+    let _link = wait_for(|| {
+        widgets(&visible_dialog()?)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok())
+            .find(|link| link.is_mapped())
+    });
+    let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
+    capture_preview_at_scale(window, "mock-classroom-qr.png", scale as f32);
+    let account = wait_for(|| {
+        let dialog = visible_dialog()?;
+        widgets(&dialog)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+            .any(|button| button.label().as_deref() == Some("打开我的云盘") && button.is_mapped())
+            .then_some(dialog)
+    });
+    press(&account, "打开我的云盘");
+
+    let row = wait_for(|| {
+        widgets(window).into_iter().find(|widget| {
+            widget.has_css_class("ola-drive-file")
+                && widgets(widget)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                    .any(|label| label.label() == "云盘三角形.rnote")
+        })
+    });
+    press(&row, "打开");
+    let confirm = wait_for(visible_dialog);
+    assert_eq!(confirm.title().as_str(), "导入板书");
+    assert_eq!(window.n_tabs_open(), 1);
+    assert_eq!(window.active_tab_canvas().unwrap(), canvas);
+    capture_preview_at_scale(window, "mock-classroom-import-prompt.png", scale as f32);
+    press(&confirm, "取消");
+    wait_for(|| row.is_sensitive().then_some(()));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(canvas.unsaved_changes());
+
+    press(&row, "打开");
+    press(&wait_for(visible_dialog), "保存并导入");
+    let imported = wait_for(|| {
+        window
+            .active_tab_canvas()
+            .filter(|canvas| canvas.doc_title_display() == "云盘三角形")
+    });
+    assert_eq!(window.n_tabs_open(), 1);
+    assert!(imported.output_file().is_none());
+    assert!(!imported.unsaved_changes());
+    assert_ne!(std::fs::read(&path).unwrap(), original);
 }
 
 fn exercise_exit(window: &RnAppWindow) {

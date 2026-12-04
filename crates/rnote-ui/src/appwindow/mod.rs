@@ -660,8 +660,8 @@ impl RnAppWindow {
 
     /// Open the file, with import dialogs when appropriate.
     ///
-    /// When the file is a rnote save file, `rnote_file_new_tab` determines if a new tab is opened,
-    /// or if it loads and overwrites the content of the current active one.
+    /// In the upstream multi-tab UI, `rnote_file_new_tab` controls whether to open another tab.
+    /// The Windows classroom replaces the current board after checking for unsaved changes.
     ///
     /// When import was successful, returns `Some(RnCanvasWrapper)` to which the file was imported to.
     /// If failed returns `None`.
@@ -701,7 +701,7 @@ impl RnAppWindow {
         &self,
         input_file: gio::File,
         target_pos: Option<Vector2>,
-        rnote_file_new_tab: bool,
+        #[cfg_attr(windows, allow(unused_variables))] rnote_file_new_tab: bool,
     ) -> anyhow::Result<Option<RnCanvasWrapper>> {
         let file_imported = match FileType::lookup_file_type(&input_file) {
             FileType::RnoteFile => {
@@ -712,36 +712,52 @@ impl RnAppWindow {
                 // we grab focus
                 self.present();
                 // If the file is already opened in a tab, simply switch to it
-                if let Some(page) = self.tabs_query_file_opened(input_file_path) {
+                if let Some(page) = self.tabs_query_file_opened(&input_file_path) {
                     self.overlays().tabview().set_selected_page(&page);
                     None
                 } else {
-                    let (rnote_file_new_tab, wrapper) =
-                        match (rnote_file_new_tab, self.active_tab_wrapper()) {
-                            (true, None) => (true, self.new_canvas_wrapper()),
-                            // Create a new tab when the existing is already used
-                            (true, Some(active_wrapper))
-                                if !active_wrapper.canvas().empty()
-                                    || active_wrapper.canvas().output_file().is_some() =>
-                            {
-                                (true, self.new_canvas_wrapper())
-                            }
-                            // Reuse the existing empty tab otherwise
-                            (true, Some(active_wrapper)) => (false, active_wrapper),
-                            (false, None) => (true, self.new_canvas_wrapper()),
-                            (false, Some(active_wrapper)) => (false, active_wrapper),
-                        };
+                    #[cfg(windows)]
+                    return classroom::replace_board(
+                        self,
+                        classroom_exit::BoardChange::Open,
+                        async |canvas| {
+                            let (bytes, _) = input_file.load_bytes_future().await?;
+                            let flags = canvas
+                                .load_in_rnote_bytes(bytes.to_vec(), Some(input_file_path))
+                                .await?;
+                            Ok(Some(flags))
+                        },
+                    )
+                    .await;
+                    #[cfg(not(windows))]
+                    {
+                        let (rnote_file_new_tab, wrapper) =
+                            match (rnote_file_new_tab, self.active_tab_wrapper()) {
+                                (true, None) => (true, self.new_canvas_wrapper()),
+                                // Create a new tab when the existing is already used
+                                (true, Some(active_wrapper))
+                                    if !active_wrapper.canvas().empty()
+                                        || active_wrapper.canvas().output_file().is_some() =>
+                                {
+                                    (true, self.new_canvas_wrapper())
+                                }
+                                // Reuse the existing empty tab otherwise
+                                (true, Some(active_wrapper)) => (false, active_wrapper),
+                                (false, None) => (true, self.new_canvas_wrapper()),
+                                (false, Some(active_wrapper)) => (false, active_wrapper),
+                            };
 
-                    let (bytes, _) = input_file.load_bytes_future().await?;
-                    let widget_flags = wrapper
-                        .canvas()
-                        .load_in_rnote_bytes(bytes.to_vec(), input_file.path())
-                        .await?;
-                    if rnote_file_new_tab {
-                        self.append_wrapper_new_tab(&wrapper);
+                        let (bytes, _) = input_file.load_bytes_future().await?;
+                        let widget_flags = wrapper
+                            .canvas()
+                            .load_in_rnote_bytes(bytes.to_vec(), Some(input_file_path))
+                            .await?;
+                        if rnote_file_new_tab {
+                            self.append_wrapper_new_tab(&wrapper);
+                        }
+                        self.handle_widget_flags(widget_flags, &wrapper.canvas());
+                        Some(wrapper)
                     }
-                    self.handle_widget_flags(widget_flags, &wrapper.canvas());
-                    Some(wrapper)
                 }
             }
             FileType::VectorImageFile => {
@@ -767,19 +783,33 @@ impl RnAppWindow {
                 Some(wrapper)
             }
             FileType::XoppFile => {
-                // a new tab for xopp file import
-                let wrapper = self.new_canvas_wrapper();
-                let file_imported = dialogs::import::dialog_import_xopp_w_prefs(
+                #[cfg(windows)]
+                return classroom::replace_board(
                     self,
-                    &wrapper.canvas(),
-                    input_file,
+                    classroom_exit::BoardChange::Import,
+                    async |canvas| {
+                        let imported =
+                            dialogs::import::dialog_import_xopp_w_prefs(self, canvas, input_file)
+                                .await?;
+                        Ok(imported.then(WidgetFlags::default))
+                    },
                 )
-                .await?;
-                if file_imported {
-                    self.append_wrapper_new_tab(&wrapper);
-                    Some(wrapper)
-                } else {
-                    None
+                .await;
+                #[cfg(not(windows))]
+                {
+                    let wrapper = self.new_canvas_wrapper();
+                    let file_imported = dialogs::import::dialog_import_xopp_w_prefs(
+                        self,
+                        &wrapper.canvas(),
+                        input_file,
+                    )
+                    .await?;
+                    if file_imported {
+                        self.append_wrapper_new_tab(&wrapper);
+                        Some(wrapper)
+                    } else {
+                        None
+                    }
                 }
             }
             FileType::PdfFile => {

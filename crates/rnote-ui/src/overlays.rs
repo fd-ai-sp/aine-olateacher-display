@@ -278,6 +278,11 @@ impl RnOverlays {
             #[upgrade_or]
             glib::Propagation::Stop,
             move |_, page| {
+                #[cfg(windows)]
+                if appwindow.imp().closing_board_for_replacement.take() {
+                    appwindow.close_tab_finish(page, true);
+                    return glib::Propagation::Stop;
+                }
                 glib::spawn_future_local(clone!(
                     #[weak]
                     appwindow,

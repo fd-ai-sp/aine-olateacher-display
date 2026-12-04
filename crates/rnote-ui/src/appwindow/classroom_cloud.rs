@@ -1,5 +1,6 @@
-use super::classroom::{chrome, drawer_heading};
+use super::classroom::{chrome, drawer_heading, replace_board};
 use super::classroom_chrome::{Drawer, icon};
+use super::classroom_exit::BoardChange;
 use crate::{RnAppWindow, utils::atomic_save_to_file_future};
 use adw::prelude::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -309,7 +310,7 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                             chrome.close_kind(Drawer::Drive);
                         }
                         _ => {
-                            if open_file(window, dialog, &binding, file).await? {
+                            if open_file(window, dialog, &binding, file, &closed).await? {
                                 chrome.close_kind(Drawer::Drive);
                             }
                             status.set_text("");
@@ -513,19 +514,26 @@ async fn open_file(
     parent: &gtk::Window,
     binding: &str,
     file: DriveFile,
+    closed: &Cell<bool>,
 ) -> Result<bool> {
     let ext = extension(&file.name);
     if ext == "rnote" {
-        let tab = window.new_canvas_wrapper();
-        let canvas = tab.canvas();
-        let flags = canvas
-            .load_in_rnote_bytes(file.bytes, Option::<&Path>::None)
-            .await?;
-        let account = binding.to_owned();
-        blocking::unblock(move || verify_binding(&account)).await?;
-        window.append_wrapper_new_tab(&tab);
-        window.handle_widget_flags(flags, &canvas);
-        return Ok(true);
+        let board = replace_board(window, BoardChange::Import, async |canvas| {
+            let flags = canvas
+                .load_in_rnote_bytes(file.bytes, Option::<&Path>::None)
+                .await?;
+            let account = binding.to_owned();
+            blocking::unblock(move || verify_binding(&account)).await?;
+            if closed.get() {
+                return Ok(None);
+            }
+            if let Some(title) = Path::new(&file.name).file_stem() {
+                canvas.set_classroom_board_title(title.to_string_lossy().into_owned());
+            }
+            Ok(Some(flags))
+        })
+        .await?;
+        return Ok(board.is_some());
     }
     if image_file(&file.mime, &ext) {
         let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(file.bytes))?;

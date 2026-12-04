@@ -767,11 +767,10 @@ fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
     let model = gio::Menu::new();
     let files = gio::Menu::new();
     for (text, action) in [
-        ("新建标签页", "win.new-tab"),
+        ("新建板书", "win.new-doc"),
         ("打开板书…", "win.open-doc"),
         ("保存板书", "win.save-doc"),
         ("另存为…", "win.save-doc-as"),
-        ("切换打开的板书", "overview.open"),
         ("关闭当前板书", "win.active-tab-close"),
     ] {
         files.append(Some(text), Some(action));

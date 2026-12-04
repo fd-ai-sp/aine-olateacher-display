@@ -4,7 +4,7 @@ use super::classroom_cloud::{call, clear_downloads, show_drive, status_label};
 use crate::RnAppWindow;
 use adw::prelude::*;
 use anyhow::{Context, Result, ensure};
-use gtk4::{self as gtk, gdk, gdk_pixbuf, glib};
+use gtk4::{self as gtk, cairo, gdk_pixbuf, glib};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -271,20 +271,42 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
     });
 }
 
-fn qr_image(info: &Value) -> Result<gtk::Image> {
+fn qr_image(info: &Value) -> Result<gtk::DrawingArea> {
     let size = info["size"].as_u64().context("二维码无尺寸")?;
     let path = info["path"].as_str().context("二维码无内容")?;
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="250" height="250" viewBox="0 0 {size} {size}"><rect width="{size}" height="{size}" fill="white"/><path fill="black" d="{path}"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" shape-rendering="crispEdges"><rect width="{size}" height="{size}" fill="white"/><path fill="black" d="{path}"/></svg>"#
     );
     let loader = gdk_pixbuf::PixbufLoader::with_type("svg")?;
     loader.write(svg.as_bytes())?;
     loader.close()?;
     let pixels = loader.pixbuf().context("无法读取二维码")?;
-    let png = pixels.save_to_bufferv("png", &[])?;
-    let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))?;
-    let image = gtk::Image::from_paintable(Some(&texture));
-    image.set_pixel_size(250);
+    let image = gtk::DrawingArea::builder()
+        .content_width(270)
+        .content_height(270)
+        .accessible_role(gtk::AccessibleRole::Img)
+        .build();
+    image.update_property(&[gtk::accessible::Property::Label("课堂登录二维码")]);
+    image.set_draw_func(move |area, cr, width, height| {
+        let scale = area
+            .native()
+            .and_then(|native| native.surface())
+            .map_or_else(|| f64::from(area.scale_factor()), |surface| surface.scale());
+        let modules = f64::from(pixels.width());
+        // Each QR module must occupy an integer number of physical pixels, including on HiDPI.
+        let module_pixels = (f64::from(width.min(height)) * scale / modules)
+            .floor()
+            .max(1.);
+        let side = modules * module_pixels;
+        let offset = |length| ((f64::from(length) * scale - side) / 2.).floor() / scale;
+        cr.translate(offset(width), offset(height));
+        cr.scale(module_pixels / scale, module_pixels / scale);
+        cr.set_source_pixbuf(&pixels, 0., 0.);
+        cr.source().set_filter(cairo::Filter::Nearest);
+        cr.set_antialias(cairo::Antialias::None);
+        cr.rectangle(0., 0., modules, modules);
+        let _ = cr.fill();
+    });
     Ok(image)
 }
 
