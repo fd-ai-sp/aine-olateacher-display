@@ -285,6 +285,12 @@ fn old_classroom_board_can_be_edited_and_resaved_by_the_native_editor() {
     let bytes = encode(&scene, &[None, None], &|_| anyhow::bail!("no bitmap")).unwrap();
     let snapshot =
         futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(bytes)).unwrap();
+    // The old UI supplied its own paper while the snapshot held Rnote defaults.
+    assert_eq!(
+        snapshot.document.config.background.pattern_size,
+        Vector2::splat(22.)
+    );
+    assert!(!snapshot.document.config.format.show_origin_indicator);
     let mut editor = Engine::default();
     let _ = editor.load_snapshot(snapshot);
     let _ = editor.insert_text(

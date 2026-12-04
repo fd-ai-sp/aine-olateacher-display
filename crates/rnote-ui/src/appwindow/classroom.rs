@@ -1,34 +1,53 @@
+use super::classroom_chrome::{Chrome, Drawer, icon};
 use crate::{RnAppWindow, RnCanvas};
-use adw::prelude::*;
-use gtk4::{self as gtk, glib};
+use adw::{prelude::*, subclass::prelude::ObjectSubclassIsExt};
+use gtk4::{self as gtk, gdk, glib};
 use p2d::math::Vector2;
-use rnote_compose::Color;
+use rnote_compose::{
+    Color,
+    style::{Composer, smooth::SmoothOptions},
+};
 use rnote_engine::{
-    document::background::PatternStyle,
+    WidgetFlags,
+    classroom_document::{classroom_component_shapes, classroom_paper},
+    document::{DocumentConfig, Layout},
     pens::selector::geometry_fit::{Figure, school},
 };
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 thread_local! {
     static STYLE: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() };
 }
 
-const TOOLS: &[(&str, &str)] = &[
-    ("line", "线段"),
-    ("arrow", "箭头"),
-    ("rect", "矩形"),
-    ("square", "正方形"),
-    ("ellipse", "椭圆"),
-    ("circle", "圆"),
-    ("triangle", "三角形"),
-    ("polyline", "折线"),
-    ("polygon", "多边形"),
-    ("foci_ellipse", "焦点椭圆"),
-    ("quadbez", "二次贝塞尔"),
-    ("cubbez", "三次贝塞尔"),
-    ("grid", "网格"),
-    ("coord_system_2d", "二维坐标系"),
-    ("quadrant_coord_system_2d", "单象限坐标系"),
-    ("coord_system_3d", "三维坐标系"),
+type CatalogEntry = (&'static str, &'static str, &'static str);
+
+#[derive(Clone, Debug, glib::Boxed)]
+#[boxed_type(name = "RnClassroomComponentDrag")]
+struct ComponentDrag(&'static str);
+
+const BASIC: &[CatalogEntry] = &[
+    ("line", "直线", "线段"),
+    ("arrow", "箭头", "箭头"),
+    ("rect", "矩形", "长方形"),
+    ("ellipse", "椭圆", "圆"),
+    ("polyline", "折线", "折线"),
+    ("polygon", "多边形", "多边形"),
+];
+const CURVES: &[CatalogEntry] = &[
+    ("foci_ellipse", "焦点椭圆", "焦点"),
+    ("quadbez", "二次贝塞尔", "曲线 二次"),
+    ("cubbez", "三次贝塞尔", "曲线 三次"),
+];
+const AXES: &[CatalogEntry] = &[
+    ("grid", "网格", "网格"),
+    ("coord_system_2d", "二维坐标系", "平面 坐标轴"),
+    ("quadrant_coord_system_2d", "单象限坐标系", "象限 坐标轴"),
+    ("coord_system_3d", "三维坐标系", "立体 空间 坐标轴"),
+];
+const PRESETS: &[CatalogEntry] = &[
+    ("triangle", "三角形", "三边"),
+    ("circle", "圆", "圆形"),
+    ("square", "正方形", "方形"),
 ];
 
 pub(super) fn init(window: &RnAppWindow) {
@@ -44,189 +63,414 @@ pub(super) fn init(window: &RnAppWindow) {
         });
     });
     window.add_css_class("ola-editor");
-    let header = window.main_header().headerbar();
-    header.add_css_class("ola-header");
-    let mark = gtk::Image::from_resource("/com/github/flxzt/rnote/icons/scalable/apps/rnote.svg");
-    mark.set_pixel_size(28);
-    header.pack_start(&mark);
-    type Action = fn(&RnAppWindow);
-    let buttons: [(&str, Action); 3] = [
-        ("课堂连接", super::classroom_login::show_connection),
-        ("云盘", super::classroom_cloud::show_drive),
-        ("组件库", show_catalog),
-    ];
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    toolbar.add_css_class("ola-actions");
-    for (label, action) in buttons {
-        let button = gtk::Button::with_label(label);
-        button.add_css_class("flat");
-        if label == "云盘" {
-            button.add_css_class("ola-library");
-        }
-        button.connect_clicked(glib::clone!(
-            #[weak]
-            window,
-            move |_| action(&window)
-        ));
-        toolbar.append(&button);
-    }
-    toolbar.append(&background_menu(window));
-    header.pack_end(&toolbar);
-}
+    let _ = window.imp().classroom.set(Chrome::new(window));
 
-/// Apply the classroom paper via Rnote's document and background renderer.
-fn background_menu(window: &RnAppWindow) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder().label("底板").build();
-    let popover = gtk::Popover::new();
-    let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let paper = gtk::Button::with_label("欧拉米色点阵");
-    let settings = gtk::Button::with_label("打开完整底板设置");
-    options.append(&paper);
-    options.append(&settings);
-    popover.set_child(Some(&options));
-    menu.set_popover(Some(&popover));
-    paper.connect_clicked(glib::clone!(
+    let escape = gtk::EventControllerKey::new();
+    escape.set_propagation_phase(gtk::PropagationPhase::Capture);
+    escape.connect_key_pressed(glib::clone!(
         #[weak]
         window,
-        #[weak]
-        popover,
-        move |_| {
-            let Some(canvas) = window.active_tab_canvas() else {
-                return;
-            };
-            let flags = {
-                let mut engine = canvas.engine_mut();
-                let background = &mut engine.document.config.background;
-                background.color = Color::new(252. / 255., 250. / 255., 243. / 255., 1.);
-                background.pattern = PatternStyle::Dots;
-                background.pattern_color = Color::new(189. / 255., 201. / 255., 183. / 255., 0.55);
-                background.pattern_size = Vector2::new(22., 22.);
-                let mut flags = engine.background_rendering_regenerate();
-                flags.store_modified = true;
-                flags.refresh_ui = true;
-                flags
-            };
-            canvas.emit_handle_widget_flags(flags);
-            popover.popdown();
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && let Some(chrome) = chrome(&window)
+            {
+                return chrome.cancel_choices();
+            }
+            glib::Propagation::Proceed
         }
     ));
-    settings.connect_clicked(glib::clone!(
-        #[weak]
-        window,
-        #[weak]
-        popover,
-        move |_| {
-            window
-                .sidebar()
-                .sidebar_stack()
-                .set_visible_child_name("settings_page");
-            window.split_view().set_show_sidebar(true);
-            popover.popdown();
-        }
-    ));
-    menu
-}
+    window.add_controller(escape);
 
-fn show_catalog(window: &RnAppWindow) {
-    let Some(canvas) = window.active_tab_canvas() else {
-        window.overlays().dispatch_toast_error("请先新建或打开板书");
-        return;
-    };
-    let dialog = gtk::Window::builder()
-        .title("课堂组件库")
-        .transient_for(window)
-        .modal(true)
-        .default_width(390)
-        .default_height(590)
-        .build();
-    dialog.add_css_class("ola-panel");
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 9);
-    body.set_margin_top(12);
-    body.set_margin_bottom(12);
-    body.set_margin_start(12);
-    body.set_margin_end(12);
-
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("搜索组件")
-        .build();
-    body.append(&search);
-    let list = gtk::ListBox::new();
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.add_css_class("boxed-list");
-    let choices = TOOLS.iter().map(|(key, label)| (*key, *label, *key)).chain(
-        school::CATALOG
-            .iter()
-            .filter(|t| !TOOLS.iter().any(|(key, _)| *key == t.key))
-            .map(|t| (t.key, t.name, t.terms)),
-    );
-    for (key, name, terms) in choices {
-        let button = gtk::Button::with_label(name);
-        button.set_widget_name(key);
-        button.set_tooltip_text(Some(terms));
-        button.set_halign(gtk::Align::Fill);
-        button.add_css_class("flat");
-        button.connect_clicked(glib::clone!(
+    window
+        .overlays()
+        .tabview()
+        .connect_selected_page_notify(glib::clone!(
             #[weak]
             window,
-            #[weak]
-            canvas,
-            #[weak]
-            dialog,
             move |_| {
-                let result = {
-                    let mut engine = canvas.engine_mut();
-                    let center = engine.camera.viewport_center();
-                    let width = 160. / engine.camera.total_zoom().max(0.2);
-                    engine.insert_classroom_component(key, center, width)
-                };
-                match result {
-                    Ok(flags) => {
-                        canvas.emit_handle_widget_flags(flags);
-                        dialog.close();
-                        canvas.grab_focus();
-                    }
-                    Err(error) => {
-                        window.overlays().dispatch_toast_error(&error.to_string());
+                if let Some(chrome) = chrome(&window) {
+                    chrome.clear_candidates();
+                    if let Some(canvas) = window.active_tab_canvas() {
+                        chrome.refresh_board_controls(&canvas);
                     }
                 }
             }
         ));
-        list.append(&button);
+}
+
+pub(super) fn chrome(window: &RnAppWindow) -> Option<&Chrome> {
+    window.imp().classroom.get()
+}
+
+pub(super) fn setup_document_defaults(window: &RnAppWindow) {
+    let default = DocumentConfig::default();
+    let mut preset = window.document_config_preset_mut();
+    if preset.layout == default.layout
+        && preset.format.size() == default.format.size()
+        && preset.background.color == default.background.color
+        && preset.background.pattern == default.background.pattern
+        && preset.background.pattern_color == default.background.pattern_color
+        && preset.background.pattern_size == default.background.pattern_size
+    {
+        preset.layout = Layout::FixedSize;
+        preset.format.set_width(1200.);
+        preset.format.set_height(560.);
+        preset.format.show_borders = false;
+        preset.format.show_origin_indicator = false;
+        preset.background = classroom_paper();
     }
-    list.set_filter_func(glib::clone!(
+}
+
+pub(super) fn apply_paper(window: &RnAppWindow) {
+    let Some(canvas) = window.active_tab_canvas() else {
+        return;
+    };
+    let flags = {
+        let mut engine = canvas.engine_mut();
+        engine.document.config.background = classroom_paper();
+        let mut flags = engine.background_rendering_regenerate();
+        flags.store_modified = true;
+        flags.refresh_ui = true;
+        flags
+    };
+    canvas.emit_handle_widget_flags(flags);
+}
+
+pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
+    canvas.add_css_class("ola-board-view");
+    let flags = {
+        let mut engine = canvas.engine_mut();
+        if engine.document.config.layout == Layout::FixedSize {
+            engine.document.width = engine.document.config.format.width();
+            engine.document.height = engine.document.config.format.height();
+        }
+        engine.background_rendering_regenerate()
+    };
+    canvas.emit_handle_widget_flags(flags);
+    let placement = gtk::GestureClick::new();
+    placement.set_button(gdk::BUTTON_PRIMARY);
+    placement.set_propagation_phase(gtk::PropagationPhase::Capture);
+    placement.connect_pressed(glib::clone!(
         #[weak]
-        search,
-        #[upgrade_or]
-        true,
-        move |row| {
-            let query = search.text().trim().to_lowercase();
-            row.child()
-                .and_downcast::<gtk::Button>()
-                .is_some_and(|button| {
-                    [
-                        button.label(),
-                        button.tooltip_text(),
-                        Some(button.widget_name()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|text| text.to_lowercase().contains(&query))
-                })
+        window,
+        #[weak]
+        canvas,
+        move |gesture, _, x, y| {
+            let Some(chrome) = chrome(&window) else {
+                return;
+            };
+            let pending = chrome.take_placement();
+            chrome.clear_candidates();
+            if let Some(key) = pending {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                place_component(&window, &canvas, key, x, y);
+            }
         }
     ));
-    search.connect_search_changed(glib::clone!(
+    canvas.add_controller(placement);
+
+    // The catalog and canvas share a private GValue type. Ordinary text and
+    // file drops still go through Rnote's existing handlers.
+    let catalog_drop = gtk::DropTarget::new(ComponentDrag::static_type(), gdk::DragAction::COPY);
+    catalog_drop.connect_drop(glib::clone!(
         #[weak]
-        list,
-        move |_| list.invalidate_filter()
+        window,
+        #[weak]
+        canvas,
+        #[upgrade_or]
+        false,
+        move |_, value, x, y| {
+            let Ok(component) = value.get::<ComponentDrag>() else {
+                return false;
+            };
+            place_component(&window, &canvas, component.0, x, y);
+            if let Some(chrome) = chrome(&window) {
+                chrome.close_kind(Drawer::Catalog);
+            }
+            true
+        }
     ));
-    let scroll = gtk::ScrolledWindow::builder()
+    canvas.add_controller(catalog_drop);
+}
+
+fn place_component(window: &RnAppWindow, canvas: &RnCanvas, key: &str, x: f64, y: f64) {
+    let result = {
+        let mut engine = canvas.engine_mut();
+        let pos = engine
+            .camera
+            .transform()
+            .inverse()
+            .transform_point2(Vector2::new(x, y));
+        let width = 160. / engine.camera.total_zoom().max(0.2);
+        engine.insert_classroom_component(key, pos, width)
+    };
+    match result {
+        Ok(flags) => {
+            // Native selection provides movement, resizing and adjustment handles.
+            window.set_pen_style(rnote_engine::pens::PenStyle::Selector);
+            canvas.emit_handle_widget_flags(flags);
+            canvas.grab_focus();
+        }
+        Err(error) => {
+            window.overlays().dispatch_toast_error(&error.to_string());
+        }
+    }
+}
+
+pub(super) fn drawer_heading(
+    window: &RnAppWindow,
+    title: &str,
+    subtitle: Option<&str>,
+) -> gtk::Box {
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header.add_css_class("ola-drawer-heading");
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    labels.set_hexpand(true);
+    let heading = gtk::Label::new(Some(title));
+    heading.set_xalign(0.);
+    heading.add_css_class("ola-panel-title");
+    labels.append(&heading);
+    if let Some(subtitle) = subtitle {
+        let description = gtk::Label::new(Some(subtitle));
+        description.set_xalign(0.);
+        description.set_wrap(true);
+        description.add_css_class("ola-muted");
+        labels.append(&description);
+    }
+    header.append(&labels);
+
+    let close = gtk::Button::new();
+    close.set_child(Some(&icon("x", 19)));
+    close.set_tooltip_text(Some("收起"));
+    close.add_css_class("ola-icon-button");
+    close.connect_clicked(glib::clone!(
+        #[weak]
+        window,
+        move |_| {
+            if let Some(chrome) = chrome(&window) {
+                chrome.close();
+            }
+        }
+    ));
+    header.append(&close);
+    header
+}
+
+pub(super) fn show_catalog(window: &RnAppWindow) {
+    let Some(chrome) = chrome(window) else { return };
+    if chrome.close_kind(Drawer::Catalog) {
+        return;
+    }
+    if window.active_tab_canvas().is_none() {
+        window.overlays().dispatch_toast_error("请先打开或新建板书");
+        return;
+    }
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.add_css_class("ola-catalog");
+    let heading = drawer_heading(window, "组件库", Some("选择图形，再到画布上点按或拖动。"));
+    let emblem = icon("components", 28);
+    emblem.add_css_class("ola-catalog-emblem");
+    heading.prepend(&emblem);
+    body.append(&heading);
+
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("搜索图形、曲线或坐标系")
+        .build();
+    search.add_css_class("ola-catalog-search");
+    body.append(&search);
+    let groups = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    groups.set_homogeneous(true);
+    groups.add_css_class("ola-catalog-tabs");
+    body.append(&groups);
+
+    let diagram_list = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    diagram_list.add_css_class("ola-catalog-list");
+    let mut sections = Vec::new();
+    let school: Vec<_> = school::CATALOG
+        .iter()
+        .filter(|template| {
+            !BASIC
+                .iter()
+                .chain(CURVES)
+                .chain(AXES)
+                .chain(PRESETS)
+                .any(|item| item.0 == template.key)
+        })
+        .map(|template| (template.key, template.name, template.terms))
+        .collect();
+    for (title, tone, items, columns) in [
+        ("基础图形", "basic", BASIC, 3),
+        ("曲线构造", "curves", CURVES, 3),
+        ("坐标网格", "axes", AXES, 4),
+        ("教学图形", "basic", school.as_slice(), 3),
+    ] {
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        section.add_css_class("ola-catalog-section");
+        section.add_css_class(tone);
+        let heading = gtk::Label::new(Some(title));
+        heading.set_xalign(0.);
+        heading.add_css_class("ola-catalog-section-title");
+        section.append(&heading);
+
+        let grid = gtk::FlowBox::new();
+        grid.set_min_children_per_line(columns);
+        grid.set_max_children_per_line(columns);
+        grid.set_homogeneous(true);
+        grid.set_row_spacing(6);
+        grid.set_column_spacing(6);
+        grid.set_selection_mode(gtk::SelectionMode::None);
+        let mut cards = Vec::new();
+        for &entry in items {
+            let card = component_button(window, entry, tone, false);
+            let row = gtk::FlowBoxChild::new();
+            row.set_child(Some(&card));
+            grid.insert(&row, -1);
+            cards.push((
+                row,
+                format!("{} {} {}", entry.0, entry.1, entry.2).to_lowercase(),
+            ));
+        }
+        section.append(&grid);
+        diagram_list.append(&section);
+        sections.push((section, cards));
+    }
+    let scroller = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&list)
+        .child(&diagram_list)
         .build();
-    body.append(&scroll);
-    dialog.set_child(Some(&body));
-    dialog.present();
+    body.append(&scroller);
+    let sections = Rc::new(sections);
+    let selected = Rc::new(std::cell::Cell::new(0));
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (index, title) in ["全部", "基础图形", "曲线构造", "坐标网格", "教学图形"]
+        .into_iter()
+        .enumerate()
+    {
+        let tab = gtk::ToggleButton::with_label(title);
+        tab.add_css_class("flat");
+        if let Some(first) = first.as_ref() {
+            tab.set_group(Some(first));
+        } else {
+            tab.set_active(true);
+            first = Some(tab.clone());
+        }
+        tab.connect_toggled(glib::clone!(
+            #[weak]
+            search,
+            #[strong]
+            sections,
+            #[strong]
+            selected,
+            move |tab| {
+                if tab.is_active() {
+                    selected.set(index);
+                    refresh_catalog(&sections, index, &search.text());
+                }
+            }
+        ));
+        groups.append(&tab);
+    }
+    search.connect_search_changed(move |entry| {
+        refresh_catalog(&sections, selected.get(), &entry.text())
+    });
+
+    let quick = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    quick.add_css_class("ola-catalog-quick");
+    quick.append(&gtk::Label::new(Some("教学预设")));
+    for &entry in PRESETS {
+        quick.append(&component_button(window, entry, "basic", true));
+    }
+    body.append(&quick);
+
+    let width = (window.width() / 3)
+        .clamp(380, 540)
+        .min(window.width().saturating_sub(26).max(300));
+    chrome.open(window, Drawer::Catalog, width, &body);
+}
+
+type CatalogSection = (gtk::Box, Vec<(gtk::FlowBoxChild, String)>);
+
+fn refresh_catalog(sections: &[CatalogSection], active: usize, query: &str) {
+    let query = query.trim().to_lowercase();
+    for (index, (section, rows)) in sections.iter().enumerate() {
+        let mut any = false;
+        for (row, text) in rows {
+            let visible = text.contains(&query);
+            row.set_visible(visible);
+            any |= visible;
+        }
+        section.set_visible(any && (active == 0 || active == index + 1));
+    }
+}
+
+fn component_button(
+    window: &RnAppWindow,
+    entry: CatalogEntry,
+    tone: &str,
+    quick: bool,
+) -> gtk::Button {
+    let (key, name, _) = entry;
+    let button = gtk::Button::new();
+    button.set_tooltip_text(Some(name));
+    let orientation = if quick {
+        gtk::Orientation::Horizontal
+    } else {
+        gtk::Orientation::Vertical
+    };
+    let content = gtk::Box::new(orientation, 3);
+    content.set_valign(gtk::Align::Center);
+    content.set_halign(gtk::Align::Center);
+    let drawing = gtk::DrawingArea::new();
+    drawing.set_content_width(if quick { 19 } else { 85 });
+    drawing.set_content_height(if quick { 16 } else { 39 });
+    let width = if quick { 15. } else { 49. };
+    let shapes = classroom_component_shapes(key, Vector2::ZERO, width).unwrap_or_default();
+    let color = match tone {
+        "curves" => Color::new(0.48, 0.33, 0.17, 1.),
+        "axes" => Color::new(0.25, 0.37, 0.52, 1.),
+        _ => Color::new(0.14, 0.42, 0.32, 1.),
+    };
+    let draw_style = SmoothOptions {
+        stroke_color: Some(color),
+        stroke_width: if quick { 1.0 } else { 1.55 },
+        ..Default::default()
+    };
+    drawing.set_draw_func(move |_, cx, width, height| {
+        let _ = cx.save();
+        cx.translate(f64::from(width) * 0.5, f64::from(height) * 0.5);
+        let mut native = piet_cairo::CairoRenderContext::new(cx);
+        for shape in &shapes {
+            shape.draw_composed(&mut native, &draw_style);
+        }
+        let _ = cx.restore();
+    });
+    content.append(&drawing);
+    content.append(&gtk::Label::new(Some(name)));
+    button.set_child(Some(&content));
+    button.add_css_class(if quick {
+        "ola-quick-figure"
+    } else {
+        "ola-component-card"
+    });
+    button.connect_clicked(glib::clone!(
+        #[weak]
+        window,
+        move |_| if let Some(chrome) = chrome(&window) {
+            chrome.close();
+            chrome.start_placement(&window, key, name);
+        }
+    ));
+    let source = gtk::DragSource::new();
+    source.set_actions(gdk::DragAction::COPY);
+    source.set_content(Some(&gdk::ContentProvider::for_value(
+        &ComponentDrag(key).to_value(),
+    )));
+    button.add_controller(source);
+    button
 }
 
 fn figure_name(figure: &Figure) -> &str {
@@ -240,39 +484,99 @@ fn figure_name(figure: &Figure) -> &str {
     }
 }
 
-pub(super) fn show_geometry_choices(window: &RnAppWindow, canvas: &RnCanvas) {
+pub(super) fn update(window: &RnAppWindow, canvas: &RnCanvas, flags: &WidgetFlags) {
+    let Some(chrome) = chrome(window) else { return };
+    if window.active_tab_canvas().as_ref() != Some(canvas) {
+        return;
+    }
+    chrome.update_geometry_tool(window, canvas, flags);
+    if flags.view_modified
+        || flags.zoomed
+        || flags.zoomed_temporarily
+        || flags.store_modified
+        || flags.refresh_ui
+    {
+        chrome.refresh_board_controls(canvas);
+    }
+    if !flags.redraw {
+        return;
+    }
     let Some(choices) = canvas.engine_mut().take_classroom_geometry_choices() else {
         return;
     };
-    let dialog = adw::AlertDialog::new(
-        Some("选择几何图形"),
-        Some("选择一个识别结果，或保留原笔迹。"),
-    );
-    for (index, figure) in choices.figures().iter().enumerate() {
-        dialog.add_response(&index.to_string(), figure_name(figure));
+    chrome.clear_candidates();
+    if choices.figures().is_empty() {
+        window
+            .overlays()
+            .dispatch_toast_text("未找到明确图形，已保留原笔迹", Some(Duration::from_secs(3)));
+        return;
     }
-    dialog.add_response("keep", "保留原样");
-    dialog.set_close_response("keep");
-    let window = window.downgrade();
-    let canvas = canvas.downgrade();
-    glib::spawn_future_local(async move {
-        let Some(window) = window.upgrade() else {
-            return;
-        };
-        let Ok(index) = dialog.choose_future(Some(&window)).await.parse::<usize>() else {
-            return;
-        };
-        let Some(canvas) = canvas.upgrade() else {
-            return;
-        };
-        let result = canvas
-            .engine_mut()
-            .apply_classroom_geometry_choice(choices, index);
-        match result {
-            Ok(flags) => canvas.emit_handle_widget_flags(flags),
-            Err(error) => {
-                window.overlays().dispatch_toast_error(&error.to_string());
-            }
+
+    // Put candidates above the dock so the teacher can see the actual ink while choosing.
+    let names: Vec<_> = choices
+        .figures()
+        .iter()
+        .map(|fig| figure_name(fig).to_owned())
+        .collect();
+    let choices = Rc::new(RefCell::new(Some(choices)));
+    let bar = chrome.candidates();
+    let sheet = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    sheet.add_css_class("ola-candidate-sheet");
+    let label = gtk::Label::new(Some("选择要生成的图形"));
+    label.set_xalign(0.);
+    sheet.append(&label);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    sheet.append(&actions);
+    for (index, name) in names.iter().enumerate() {
+        let button = gtk::Button::with_label(name);
+        if index == 0 {
+            button.add_css_class("ola-choice-primary");
         }
-    });
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            window,
+            #[weak]
+            canvas,
+            #[strong]
+            choices,
+            #[strong]
+            name,
+            move |_| {
+                if let Some(chrome) = super::classroom::chrome(&window) {
+                    chrome.clear_candidates();
+                }
+                let Some(choices) = choices.borrow_mut().take() else {
+                    return;
+                };
+                let result = canvas
+                    .engine_mut()
+                    .apply_classroom_geometry_choice(choices, index);
+                match result {
+                    Ok(flags) => {
+                        canvas.emit_handle_widget_flags(flags);
+                        window.overlays().dispatch_toast_text(
+                            &format!("已转为{name}"),
+                            Some(Duration::from_secs(2)),
+                        );
+                        canvas.grab_focus();
+                    }
+                    Err(error) => {
+                        window.overlays().dispatch_toast_error(&error.to_string());
+                    }
+                }
+            }
+        ));
+        actions.append(&button);
+    }
+    let keep = gtk::Button::with_label("保留原样");
+    keep.connect_clicked(glib::clone!(
+        #[weak]
+        window,
+        move |_| if let Some(chrome) = super::classroom::chrome(&window) {
+            chrome.clear_candidates();
+        }
+    ));
+    actions.append(&keep);
+    bar.append(&sheet);
+    bar.set_visible(true);
 }

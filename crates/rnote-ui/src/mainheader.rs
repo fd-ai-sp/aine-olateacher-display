@@ -13,6 +13,10 @@ mod imp {
         #[template_child]
         pub(crate) headerbar: TemplateChild<adw::HeaderBar>,
         #[template_child]
+        pub(crate) quickactions_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub(crate) utility_box: TemplateChild<gtk4::Box>,
+        #[template_child]
         pub(crate) main_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
         pub(crate) main_title_unsaved_indicator: TemplateChild<Label>,
@@ -75,6 +79,12 @@ impl RnMainHeader {
 
     pub(crate) fn headerbar(&self) -> adw::HeaderBar {
         self.imp().headerbar.get()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn hide_native_quick_actions(&self) {
+        self.imp().quickactions_box.set_visible(false);
+        self.imp().utility_box.set_visible(false);
     }
 
     pub(crate) fn main_title(&self) -> adw::WindowTitle {

@@ -17,6 +17,8 @@ use tracing::{debug, error, trace};
 #[derive(Debug, CompositeTemplate)]
 #[template(resource = "/com/github/flxzt/rnote/ui/appwindow.ui")]
 pub(crate) struct RnAppWindow {
+    #[cfg(windows)]
+    pub(super) classroom: std::cell::OnceCell<super::classroom_chrome::Chrome>,
     pub(crate) engine_config: EngineConfigShared,
     pub(crate) document_config_preset: RefCell<DocumentConfig>,
     pub(crate) pen_sounds: Cell<bool>,
@@ -59,6 +61,8 @@ pub(crate) struct RnAppWindow {
 impl Default for RnAppWindow {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            classroom: Default::default(),
             engine_config: EngineConfigShared::default(),
             document_config_preset: RefCell::new(DocumentConfig::default()),
             pen_sounds: Cell::new(true),

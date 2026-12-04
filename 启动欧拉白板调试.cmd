@@ -11,7 +11,7 @@ powershell.exe -NoLogo -NoProfile -Command ^
   "$builds = foreach ($dir in '_mesonbuild', 'target\classroom', 'target\classroom\*', 'target\classroom\*\windows') {" ^
   "    Get-Item -Path (Join-Path $dir $name) -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer };" ^
   "};" ^
-  "$app = Get-Item -Path 'target\classroom\native-windows\OlaWhiteboard-Windows-x64\bin\OlaWhiteboard.exe' -ErrorAction SilentlyContinue;" ^
+  "$app = Get-Item -Path 'target\classroom\native-windows*\OlaWhiteboard-Windows-x64\bin\OlaWhiteboard.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1;" ^
   "if (-not $app) { $app = $builds | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 };" ^
   "if (-not $app) { Write-Host '找不到欧拉白板便携版。请将便携版 EXE 放入项目的 target\classroom 目录后重试。'; exit 1 };" ^
   "$running = Get-Process -Name $app.BaseName -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (Split-Path -LiteralPath $_.Path) -eq $app.DirectoryName };" ^

@@ -1,4 +1,7 @@
-use super::geometry_fit::{self, Figure, Fit};
+use super::{
+    SelectorStyle,
+    geometry_fit::{self, Figure, Fit},
+};
 
 use crate::{
     Camera, Engine, StrokeStore, WidgetFlags,
@@ -7,9 +10,101 @@ use crate::{
     store::StrokeKey,
     strokes::{BitmapImage, ShapeStroke, Stroke},
 };
-use p2d::{bounding_volume::Aabb, math::Vector2};
-use rnote_compose::{Style, shapes::Shape};
+use p2d::{
+    bounding_volume::{Aabb, BoundingSphere, BoundingVolume},
+    math::Vector2,
+};
+use piet::{Color, RenderContext, StrokeStyle};
+use rnote_compose::{
+    Style, Transformable,
+    ext::{AabbExt, Vector2Ext},
+    shapes::Shape,
+};
 use std::{sync::Arc, time::Instant};
+
+const FRAME_COLOR: Color = Color::rgb8(0x2e, 0x8d, 0x72);
+const HANDLE_COLOR: Color = Color::rgb8(0x11, 0x70, 0x56);
+const HANDLE_FILL: Color = Color::rgb8(0xff, 0xfe, 0xf8);
+pub(super) const HANDLE_HIT_RADIUS: f64 = 24.;
+const ROTATE_OFFSET: f64 = 28.;
+pub(super) const ROTATE_DRAW_EXTENT: f64 = ROTATE_OFFSET + 12.;
+
+/// The active recognition gesture uses the same pale tint and rounded dashed frame as the classroom dock.
+pub(super) fn draw_fit_frame(cx: &mut impl RenderContext, rect: kurbo::Rect, zoom: f64) {
+    let rounded = rect.to_rounded_rect(4. / zoom);
+    let mut outline = StrokeStyle::new();
+    outline.set_dash_pattern(vec![8. / zoom, 5. / zoom]);
+    cx.fill(rounded, &Color::rgba8(0x28, 0x9c, 0x79, 0x1a));
+    cx.stroke_styled(rounded, &Color::rgb8(0x1b, 0x80, 0x60), 2. / zoom, &outline);
+}
+
+/// Follow the same native vertices in recognition and in the Windows selection tool.
+pub(super) fn selection_handles(
+    store: &StrokeStore,
+    keys: &[StrokeKey],
+    style: SelectorStyle,
+) -> Vec<Vector2> {
+    if cfg!(windows) || style == SelectorStyle::Geometry {
+        handles(store, keys)
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn rotation_handle(
+    bounds: Aabb,
+    zoom: f64,
+    vertices: &[Vector2],
+) -> Option<BoundingSphere> {
+    // A circle exposes one handle for its radius. The other shapes can also rotate.
+    (vertices.len() > 1).then(|| {
+        BoundingSphere::new(
+            Vector2::new(bounds.center().x, bounds.maxs.y + ROTATE_OFFSET / zoom),
+            HANDLE_HIT_RADIUS / zoom,
+        )
+    })
+}
+
+pub(super) fn draw_shape_selection(
+    cx: &mut impl RenderContext,
+    bounds: Aabb,
+    vertices: &[Vector2],
+    zoom: f64,
+) {
+    let frame = bounds.loosened(5. / zoom);
+    let mut outline = StrokeStyle::new();
+    outline.set_dash_pattern(vec![7. / zoom, 6. / zoom]);
+    cx.stroke_styled(frame.to_kurbo_rect(), &FRAME_COLOR, 1.5 / zoom, &outline);
+    for &vertex in vertices {
+        let node = kurbo::Circle::new(vertex.to_kurbo_point(), 6.8 / zoom);
+        cx.fill(node, &HANDLE_FILL);
+        cx.stroke(node, &HANDLE_COLOR, 2.4 / zoom);
+    }
+    if let Some(handle) = rotation_handle(bounds, zoom, vertices) {
+        let center = handle.center.to_kurbo_point();
+        let color = Color::rgb8(0x32, 0x80, 0x66);
+        cx.stroke(
+            kurbo::Line::new((center.x, frame.maxs.y), center),
+            &color,
+            1.2 / zoom,
+        );
+        let node = kurbo::Circle::new(center, 10. / zoom);
+        cx.fill(node, &HANDLE_FILL);
+        cx.stroke(node, &color, 1.7 / zoom);
+        let radius = 5. / zoom;
+        let start = -std::f64::consts::FRAC_PI_4;
+        let arc = kurbo::Arc::new(center, (radius, radius), start, 5.5, 0.);
+        let tip = center + kurbo::Vec2::from_angle(start) * radius;
+        let icon_style = StrokeStyle::new().line_cap(piet::LineCap::Round);
+        cx.stroke_styled(arc, &color, 1.2 / zoom, &icon_style);
+        let arrow = kurbo::BezPath::from_vec(vec![
+            kurbo::PathEl::MoveTo(tip + kurbo::Vec2::new(0., -3. / zoom)),
+            kurbo::PathEl::LineTo(tip),
+            kurbo::PathEl::LineTo(tip + kurbo::Vec2::new(-3. / zoom, 0.)),
+        ]);
+        cx.stroke_styled(arrow, &color, 1.2 / zoom, &icon_style);
+    }
+}
 
 /// Sample only the framed part of the original bitmap. The affine is also used when
 /// drawing the bitmap, so a moved, scaled or rotated image stays aligned with its overlay.
@@ -213,7 +308,15 @@ pub(super) fn convert(
             });
             vec![]
         }
-        Fit::None => vec![],
+        Fit::None => {
+            *pending = Some(GeometryChoices {
+                input: Vec::new(),
+                originals: Vec::new(),
+                figures: Vec::new(),
+                style,
+            });
+            vec![]
+        }
     }
 }
 
@@ -287,37 +390,64 @@ pub(super) fn handles(store: &StrokeStore, keys: &[StrokeKey]) -> Vec<Vector2> {
 }
 
 pub(super) fn drag_handle(view: &mut EngineViewMut, key: StrokeKey, handle: usize, pos: Vector2) {
+    let lock_ratio = view
+        .config
+        .pens_config
+        .selector_config
+        .resize_lock_aspectratio;
+    let uniform_resize = if lock_ratio {
+        let vertices = handles(view.store, &[key]);
+        if vertices.len() > 2
+            && let Some(vertex) = vertices.get(handle)
+        {
+            let anchor = vertices[(handle + vertices.len() / 2) % vertices.len()];
+            let scale = pos.distance(anchor) / vertex.distance(anchor).max(0.01);
+            Some((anchor, scale.max(0.05)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if let Some(Stroke::ShapeStroke(s)) = view.store.get_stroke_mut(key) {
-        match &mut s.shape {
-            Shape::Line(l) if handle < 2 => {
-                if handle == 0 {
-                    l.start = pos;
-                } else {
-                    l.end = pos;
+        if let Some((anchor, scale)) = uniform_resize {
+            s.shape.translate(-anchor);
+            s.shape.scale(Vector2::splat(scale));
+            s.shape.translate(anchor);
+        } else {
+            match &mut s.shape {
+                Shape::Line(l) if handle < 2 => {
+                    if handle == 0 {
+                        l.start = pos;
+                    } else {
+                        l.end = pos;
+                    }
                 }
-            }
-            Shape::Rectangle(r) if handle < 4 => {
-                let other = r.outline_lines()[(handle + 2) % 4].start;
-                let local = r.affine.inverse();
-                r.cuboid.half_extents =
-                    ((local.transform_point2(pos) - local.transform_point2(other)).abs() * 0.5)
-                        .max(Vector2::splat(1.));
-                r.affine.translation = (pos + other) * 0.5;
-            }
-            Shape::Polygon(p) if p.path.len() == 2 => match handle {
-                0 => p.start = pos,
-                1 | 2 => p.path[handle - 1] = pos,
+                Shape::Rectangle(r) if handle < 4 => {
+                    let other = r.outline_lines()[(handle + 2) % 4].start;
+                    let local = r.affine.inverse();
+                    r.cuboid.half_extents =
+                        ((local.transform_point2(pos) - local.transform_point2(other)).abs() * 0.5)
+                            .max(Vector2::splat(1.));
+                    r.affine.translation = (pos + other) * 0.5;
+                }
+                Shape::Polygon(p) if p.path.len() == 2 => match handle {
+                    0 => p.start = pos,
+                    1 | 2 => p.path[handle - 1] = pos,
+                    _ => return,
+                },
+                Shape::Ellipse(e) if handle < 2 => {
+                    let local = e.affine.inverse().transform_point2(pos);
+                    if e.radii.x == e.radii.y {
+                        e.radii = Vector2::splat(local.length().max(1.));
+                    } else if lock_ratio {
+                        e.radii *= local[handle].abs().max(1.) / e.radii[handle];
+                    } else {
+                        e.radii[handle] = local[handle].abs().max(1.);
+                    }
+                }
                 _ => return,
-            },
-            Shape::Ellipse(e) if handle < 2 => {
-                let local = e.affine.inverse().transform_point2(pos);
-                if e.radii.x == e.radii.y {
-                    e.radii = Vector2::splat(local.length().max(1.));
-                } else {
-                    e.radii[handle] = local[handle].abs().max(1.);
-                }
             }
-            _ => return,
         }
         view.store.update_geometry_for_stroke(key);
         view.store.regenerate_rendering_for_stroke(
@@ -372,6 +502,86 @@ mod tests {
 
     fn frame() -> Aabb {
         Aabb::new_positive(Vector2::new(8., 8.), Vector2::new(180., 160.))
+    }
+
+    #[test]
+    fn geometry_marquee_has_the_classroom_tint_and_dashed_outline() {
+        use crate::pens::pensconfig::selectorconfig::SelectorStyle;
+        use crate::pens::selector::{Selector, SelectorState};
+        use crate::{DrawableOnDoc, Image, engine::EngineView};
+
+        let engine = Engine::default();
+        engine.config.write().pens_config.selector_config.style = SelectorStyle::Geometry;
+        let selector = Selector {
+            state: SelectorState::Selecting {
+                path: vec![
+                    Element::new(Vector2::new(20., 20.), 1.),
+                    Element::new(Vector2::new(100., 90.), 1.),
+                ],
+            },
+            ..Default::default()
+        };
+        let area = Aabb::new_positive(Vector2::ZERO, Vector2::splat(120.));
+        let view = EngineView {
+            tasks_tx: engine.engine_tasks_tx(),
+            config: &engine.config.read(),
+            document: &engine.document,
+            store: &engine.store,
+            camera: &engine.camera,
+            #[cfg(feature = "ui")]
+            audioplayer: &None,
+            animation: &engine.animation,
+        };
+        let image = Image::gen_with_piet(|cx| selector.draw_on_doc(cx, &view), area, 1.).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * image.pixel_width as usize + x) * 4;
+            &image.data.as_ref()[offset..offset + 4]
+        };
+        let tint = pixel(50, 40);
+        assert_eq!(tint[3], 26, "the temporary frame keeps the ink visible");
+        assert!(tint[1] > tint[2] && tint[2] > tint[0]);
+        assert!((30..90).any(|x| pixel(x, 20)[3] < 70));
+        assert!((30..90).any(|x| pixel(x, 20)[3] > 150 && pixel(x, 20)[1] > pixel(x, 20)[2]));
+    }
+
+    #[test]
+    fn textured_ink_fits_a_visible_triangle_with_the_same_color_and_width() {
+        use crate::{Drawable, Image};
+        use rnote_compose::{Color, shapes::Shapeable, style::textured::TexturedOptions};
+
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let a = Vector2::new(25., 125.);
+        let b = Vector2::new(79., 22.);
+        let c = Vector2::new(145., 126.);
+        let color = Color::new(0.18, 0.33, 0.62, 0.72);
+        let width = 4.;
+        let ink_style = Style::Textured(TexturedOptions {
+            stroke_color: Some(color),
+            stroke_width: width,
+            ..Default::default()
+        });
+        for (start, end) in [(a, b), (c, b), (a, c)] {
+            let path =
+                PenPath::try_from_elements([Element::new(start, 0.6), Element::new(end, 0.6)])
+                    .unwrap();
+            engine.store.insert_stroke(
+                Stroke::BrushStroke(BrushStroke::from_penpath(path, ink_style.clone())),
+                None,
+            );
+        }
+        let _ = engine.record(Instant::now());
+        let keys = select_figure(&mut engine, frame());
+        assert_eq!(keys.len(), 1);
+        let Some(Stroke::ShapeStroke(shape)) = engine.store.get_stroke_ref(keys[0]) else {
+            panic!("the fitted triangle must be a native editable shape");
+        };
+        let raster = Image::gen_with_piet(|cx| shape.draw(cx, 1.), shape.bounds(), 1.).unwrap();
+        assert!(raster.data.as_ref().chunks_exact(4).any(|px| px[3] > 0));
+        assert_eq!(shape.style.stroke_color(), Some(color));
+        assert_eq!(shape.style.stroke_width(), width);
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered().len(), 3);
     }
 
     #[test]
@@ -456,11 +666,57 @@ mod tests {
         assert_eq!(old.len(), 3);
         let new_pos = Vector2::new(43., 111.);
         assert_eq!(select_figure(&mut reopened, frame()), keys);
+        #[cfg(windows)]
+        {
+            // The Windows classroom returns to the regular selection tool after fitting.
+            reopened.config.write().pens_config.selector_config.style =
+                crate::pens::pensconfig::selectorconfig::SelectorStyle::Rectangle;
+        }
         drag(&mut reopened, old[0], new_pos);
         assert_eq!(
             handles(&reopened.store, &keys),
             vec![new_pos, old[1], old[2]]
         );
+        #[cfg(windows)]
+        {
+            let bounds = reopened.store.bounds_for_strokes(&keys).unwrap();
+            let center = bounds.center();
+            let handle = Vector2::new(center.x, bounds.maxs.y + 28.);
+            let delta = handle - center;
+            drag(
+                &mut reopened,
+                handle,
+                center + Vector2::new(-delta.y, delta.x),
+            );
+            let rotated = handles(&reopened.store, &keys);
+            for (point, before) in rotated.iter().zip([new_pos, old[1], old[2]]) {
+                let point_from_center = before - center;
+                assert!(
+                    point
+                        .distance(center + Vector2::new(-point_from_center.y, point_from_center.x))
+                        < 1e-6,
+                    "dragging the visible handle below the figure rotates its vertices"
+                );
+            }
+            reopened
+                .config
+                .write()
+                .pens_config
+                .selector_config
+                .resize_lock_aspectratio = true;
+            let anchor = rotated[1];
+            drag(
+                &mut reopened,
+                rotated[0],
+                anchor + (rotated[0] - anchor) * 1.25,
+            );
+            for (point, before) in handles(&reopened.store, &keys).iter().zip(rotated) {
+                assert!(
+                    point.distance(anchor + (before - anchor) * 1.25) < 1e-6,
+                    "lock aspect ratio must scale all vertices from the fixed corner"
+                );
+            }
+        }
     }
 
     #[test]

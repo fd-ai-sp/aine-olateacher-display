@@ -79,6 +79,8 @@ mod imp {
         pub(crate) key_controller_im_context: IMMulticontext,
         pub(crate) drop_target: DropTarget,
         pub(crate) drawing_cursor_enabled: Cell<bool>,
+        #[cfg(windows)]
+        pub(crate) classroom_fit_cursor: Cell<bool>,
 
         pub(crate) engine: RefCell<Engine>,
         pub(crate) engine_task_handler_handle: RefCell<Option<glib::JoinHandle<()>>>,
@@ -178,6 +180,8 @@ mod imp {
                 key_controller_im_context,
                 drop_target,
                 drawing_cursor_enabled: Cell::new(false),
+                #[cfg(windows)]
+                classroom_fit_cursor: Cell::new(false),
 
                 engine: RefCell::new(engine),
                 engine_task_handler_handle: RefCell::new(None),
@@ -402,16 +406,7 @@ mod imp {
                     let show_drawing_cursor: bool =
                         value.get().expect("The value needs to be of type `bool`");
                     self.show_drawing_cursor.replace(show_drawing_cursor);
-
-                    if self.drawing_cursor_enabled.get() {
-                        if show_drawing_cursor {
-                            obj.set_cursor(Some(&*self.drawing_cursor.borrow()));
-                        } else {
-                            obj.set_cursor(Some(&*self.invisible_cursor.borrow()));
-                        }
-                    } else {
-                        obj.set_cursor(Some(&*self.regular_cursor.borrow()));
-                    }
+                    obj.update_pen_cursor();
                 }
                 "regular-cursor" => {
                     let icon_name = value.get().unwrap();
@@ -432,8 +427,7 @@ mod imp {
                     );
 
                     self.regular_cursor.replace(cursor);
-
-                    obj.set_cursor(Some(&*self.regular_cursor.borrow()));
+                    obj.update_pen_cursor();
                 }
                 "drawing-cursor" => {
                     let icon_name = value.get().unwrap();
@@ -494,9 +488,11 @@ mod imp {
                 snapshot.push_clip(&graphene::Rect::from_p2d_aabb(clip_bounds));
 
                 // Draw the entire engine
-                self.engine
-                    .borrow()
-                    .draw_to_gtk_snapshot(snapshot, obj.bounds())?;
+                self.engine.borrow().draw_to_gtk_snapshot(
+                    snapshot,
+                    obj.bounds(),
+                    !obj.has_css_class("ola-board-view"),
+                )?;
 
                 // pop the clip
                 snapshot.pop();
@@ -1023,8 +1019,23 @@ impl RnCanvas {
             return;
         };
         self.imp().drawing_cursor_enabled.set(drawing_cursor);
+        self.update_pen_cursor();
+    }
 
-        if drawing_cursor {
+    #[cfg(windows)]
+    pub(crate) fn set_classroom_fit_cursor(&self, active: bool) {
+        if self.imp().classroom_fit_cursor.replace(active) != active {
+            self.update_pen_cursor();
+        }
+    }
+
+    fn update_pen_cursor(&self) {
+        #[cfg(windows)]
+        if self.imp().classroom_fit_cursor.get() {
+            self.set_cursor_from_name(Some("crosshair"));
+            return;
+        }
+        if self.imp().drawing_cursor_enabled.get() {
             if self.imp().show_drawing_cursor.get() {
                 self.set_cursor(Some(&*self.imp().drawing_cursor.borrow()));
             } else {

@@ -3,9 +3,13 @@ mod actions;
 #[cfg(windows)]
 mod classroom;
 #[cfg(windows)]
+mod classroom_chrome;
+#[cfg(windows)]
 mod classroom_cloud;
 #[cfg(windows)]
 mod classroom_login;
+#[cfg(windows)]
+mod classroom_tools;
 
 #[cfg(windows)]
 pub(crate) fn finish_classroom() {
@@ -300,6 +304,9 @@ impl RnAppWindow {
             }
         }
 
+        #[cfg(windows)]
+        classroom::setup_document_defaults(self);
+
         // An initial tab (canvas).
         if add_initial_tab {
             self.add_initial_tab();
@@ -403,9 +410,7 @@ impl RnAppWindow {
             canvas.enable_text_input(enable_text_input);
         }
         #[cfg(windows)]
-        if widget_flags.redraw {
-            classroom::show_geometry_choices(self, canvas);
-        }
+        classroom::update(self, canvas, &widget_flags);
     }
 
     /// Get the active (selected) tab page.
@@ -477,6 +482,8 @@ impl RnAppWindow {
             .engine_mut()
             .install_config(self.engine_config(), crate::env::pkg_data_dir().ok());
         wrapper.canvas().engine_mut().document.config = self.document_config_preset_ref().clone();
+        #[cfg(windows)]
+        classroom::setup_canvas(self, &wrapper.canvas());
         self.handle_widget_flags(widget_flags, &wrapper.canvas());
         wrapper
     }

@@ -57,7 +57,12 @@ impl EngineSnapshot {
             let result = || -> anyhow::Result<Self> {
                 let rnote_file = rnoteformat::RnoteFile::load_from_bytes(&bytes)
                     .context("loading RnoteFile from bytes failed.")?;
-                Ok(ijson::from_value(&rnote_file.engine_snapshot)?)
+                let mut snapshot = ijson::from_value(&rnote_file.engine_snapshot)?;
+                crate::classroom_document::restore_classroom_paper(
+                    &rnote_file.engine_snapshot,
+                    &mut snapshot,
+                );
+                Ok(snapshot)
             };
 
             if let Err(_data) = snapshot_sender.send(result()) {

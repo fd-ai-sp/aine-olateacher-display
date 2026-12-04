@@ -1,5 +1,5 @@
 // Imports
-use super::{ModifyState, ResizeCorner, Selector, SelectorState};
+use super::{ModifyState, ResizeCorner, Selector, SelectorState, classroom};
 use crate::WidgetFlags;
 use crate::engine::EngineViewMut;
 use crate::pens::PenBehaviour;
@@ -47,24 +47,23 @@ impl Selector {
                 }
             }
             SelectorState::Selecting { path } => {
-                Self::add_to_select_path(
-                    engine_view.config.pens_config.selector_config.style,
-                    path,
-                    element,
-                );
-                // possibly nudge camera
-                widget_flags |= engine_view
-                    .camera
-                    .nudge_w_pos(element.pos, engine_view.document);
-                widget_flags |= engine_view
-                    .document
-                    .expand_autoexpand(engine_view.camera, engine_view.store);
-                engine_view.store.regenerate_rendering_in_viewport_threaded(
-                    engine_view.tasks_tx.clone(),
-                    false,
-                    engine_view.camera.viewport(),
-                    engine_view.camera.image_scale(),
-                );
+                let style = engine_view.config.pens_config.selector_config.style;
+                Self::add_to_select_path(style, path, element);
+                // Keep the paper still under the recognition frame for the whole gesture.
+                if style != SelectorStyle::Geometry {
+                    widget_flags |= engine_view
+                        .camera
+                        .nudge_w_pos(element.pos, engine_view.document);
+                    widget_flags |= engine_view
+                        .document
+                        .expand_autoexpand(engine_view.camera, engine_view.store);
+                    engine_view.store.regenerate_rendering_in_viewport_threaded(
+                        engine_view.tasks_tx.clone(),
+                        false,
+                        engine_view.camera.viewport(),
+                        engine_view.camera.image_scale(),
+                    );
+                }
 
                 EventResult {
                     handled: true,
@@ -91,16 +90,22 @@ impl Selector {
                             )
                             .pop();
 
-                        let handle = if engine_view.config.pens_config.selector_config.style
-                            == SelectorStyle::Geometry
-                        {
-                            super::classroom::handles(engine_view.store, selection)
-                                .iter()
-                                .position(|p| {
-                                    p.distance(element.pos) <= 24. / engine_view.camera.total_zoom()
-                                })
+                        let zoom = engine_view.camera.total_zoom();
+                        let vertices = classroom::selection_handles(
+                            engine_view.store,
+                            selection,
+                            engine_view.config.pens_config.selector_config.style,
+                        );
+                        let handle = vertices.iter().position(|p| {
+                            p.distance(element.pos) <= classroom::HANDLE_HIT_RADIUS / zoom
+                        });
+                        let rotate_node = if vertices.is_empty() {
+                            Some(Self::rotate_node_sphere(
+                                *selection_bounds,
+                                engine_view.camera,
+                            ))
                         } else {
-                            None
+                            classroom::rotation_handle(*selection_bounds, zoom, &vertices)
                         };
                         if let Some(index) = handle {
                             *modify_state = ModifyState::GeometryHandle(index);
@@ -117,8 +122,8 @@ impl Selector {
                             {
                                 *selection_bounds = new_bounds;
                             }
-                        } else if Self::rotate_node_sphere(*selection_bounds, engine_view.camera)
-                            .contains_local_point(element.pos)
+                        } else if rotate_node
+                            .is_some_and(|node| node.contains_local_point(element.pos))
                         {
                             // clicking on the rotate node
                             let rotation_angle = {
@@ -131,55 +136,25 @@ impl Selector {
                                 start_rotation_angle: rotation_angle,
                                 current_rotation_angle: rotation_angle,
                             };
-                            // clicking on one of the resize nodes at the corners
-                        } else if Self::resize_node_bounds(
-                            ResizeCorner::TopLeft,
-                            *selection_bounds,
-                            engine_view.camera,
-                        )
-                        .contains_local_point(element.pos)
+                        } else if vertices.is_empty()
+                            && let Some(from_corner) = [
+                                ResizeCorner::TopLeft,
+                                ResizeCorner::TopRight,
+                                ResizeCorner::BottomLeft,
+                                ResizeCorner::BottomRight,
+                            ]
+                            .into_iter()
+                            .find(|&corner| {
+                                Self::resize_node_bounds(
+                                    corner,
+                                    *selection_bounds,
+                                    engine_view.camera,
+                                )
+                                .contains_local_point(element.pos)
+                            })
                         {
                             *modify_state = ModifyState::Resize {
-                                from_corner: ResizeCorner::TopLeft,
-                                start_bounds: *selection_bounds,
-                                start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
-                            }
-                        } else if Self::resize_node_bounds(
-                            ResizeCorner::TopRight,
-                            *selection_bounds,
-                            engine_view.camera,
-                        )
-                        .contains_local_point(element.pos)
-                        {
-                            *modify_state = ModifyState::Resize {
-                                from_corner: ResizeCorner::TopRight,
-                                start_bounds: *selection_bounds,
-                                start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
-                            }
-                        } else if Self::resize_node_bounds(
-                            ResizeCorner::BottomLeft,
-                            *selection_bounds,
-                            engine_view.camera,
-                        )
-                        .contains_local_point(element.pos)
-                        {
-                            *modify_state = ModifyState::Resize {
-                                from_corner: ResizeCorner::BottomLeft,
-                                start_bounds: *selection_bounds,
-                                start_pos: element.pos,
-                                last_rendered_bounds: *selection_bounds,
-                            }
-                        } else if Self::resize_node_bounds(
-                            ResizeCorner::BottomRight,
-                            *selection_bounds,
-                            engine_view.camera,
-                        )
-                        .contains_local_point(element.pos)
-                        {
-                            *modify_state = ModifyState::Resize {
-                                from_corner: ResizeCorner::BottomRight,
+                                from_corner,
                                 start_bounds: *selection_bounds,
                                 start_pos: element.pos,
                                 last_rendered_bounds: *selection_bounds,

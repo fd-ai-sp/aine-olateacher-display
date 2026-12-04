@@ -1,4 +1,6 @@
-use super::classroom_cloud::{call, clear_downloads, panel, show_drive, status_label};
+use super::classroom::{chrome, drawer_heading};
+use super::classroom_chrome::icon;
+use super::classroom_cloud::{call, clear_downloads, show_drive, status_label};
 use crate::RnAppWindow;
 use adw::prelude::*;
 use anyhow::{Context, Result, ensure};
@@ -11,12 +13,39 @@ use std::{
 };
 
 pub(super) fn show_connection(window: &RnAppWindow) {
-    let (dialog, body) = panel(window, "课堂连接", 420, 410);
+    let dialog = adw::Dialog::builder()
+        .title("课堂连接")
+        .content_width(462)
+        .build();
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 13);
+    card.add_css_class("ola-login-card");
+    let heading = drawer_heading(window, "课堂连接", None);
+    // The same heading style is used on the drawers. This close button only dismisses login.
+    if let Some(close) = heading.last_child().and_downcast::<gtk::Button>() {
+        heading.remove(&close);
+    }
+    let close = gtk::Button::new();
+    close.add_css_class("ola-icon-button");
+    close.set_child(Some(&icon("x", 19)));
+    close.set_tooltip_text(Some("关闭课堂连接"));
+    close.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
+    heading.append(&close);
+    card.append(&heading);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 11);
+    card.append(&body);
     body.append(&status_label("正在读取课堂账号…"));
+    dialog.set_child(Some(&card));
+    dialog.present(Some(window));
     let window = window.downgrade();
     glib::spawn_future_local(async move {
         let account = call("cloudStatus", Value::Null).await;
-        let Some(window) = window.upgrade().filter(|_| dialog.is_visible()) else {
+        let Some(window) = window.upgrade().filter(|_| dialog.is_mapped()) else {
             return;
         };
         if let Some(child) = body.first_child() {
@@ -30,18 +59,29 @@ pub(super) fn show_connection(window: &RnAppWindow) {
     });
 }
 
-fn show_account(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box, account: Value) {
+fn show_account(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, account: Value) {
+    if let Some(chrome) = chrome(window) {
+        chrome.set_connected(true);
+    }
     let name = account["name"].as_str().unwrap_or("当前老师");
     let platform = account["platform"].as_str().unwrap_or("");
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    details.add_css_class("ola-account-card");
     let identity = status_label(name);
-    identity.add_css_class("title-2");
-    body.append(&identity);
-    if !platform.is_empty() {
-        body.append(&status_label(platform));
+    identity.add_css_class("ola-account-name");
+    details.append(&identity);
+    if let Some(account) = account["account"].as_str() {
+        details.append(&status_label(&format!("账号 {account}")));
     }
+    if !platform.is_empty() {
+        details.append(&status_label(&format!("所属平台 {platform}")));
+    }
+    details.append(&status_label("已绑定我的云盘"));
+    body.append(&details);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 7);
     let drive = gtk::Button::with_label("打开我的云盘");
-    drive.add_css_class("suggested-action");
-    body.append(&drive);
+    drive.add_css_class("ola-primary");
+    actions.append(&drive);
     drive.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -52,8 +92,9 @@ fn show_account(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box, acc
             show_drive(&window);
         }
     ));
-    let logout = gtk::Button::with_label("退出当前账号");
-    body.append(&logout);
+    let logout = gtk::Button::with_label("退出登录");
+    actions.append(&logout);
+    body.append(&actions);
     logout.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -66,6 +107,10 @@ fn show_account(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box, acc
                 match call("cloudLogout", json!({ "binding": binding })).await {
                     Ok(_) => {
                         clear_downloads(binding.as_str());
+                        if let Some(chrome) = chrome(&window) {
+                            chrome.set_connected(false);
+                            chrome.close();
+                        }
                         dialog.close();
                         window
                             .overlays()
@@ -88,14 +133,17 @@ struct LoginAttempt {
     finished: Cell<bool>,
 }
 
-fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
+fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box) {
+    if let Some(chrome) = chrome(window) {
+        chrome.set_connected(false);
+    }
     let attempt = Rc::new(LoginAttempt {
         id: uuid::Uuid::new_v4().to_string(),
         closed: Cell::new(false),
         ready: Cell::new(false),
         finished: Cell::new(false),
     });
-    dialog.connect_close_request({
+    dialog.connect_closed({
         let attempt = attempt.clone();
         move |_| {
             attempt.closed.set(true);
@@ -105,23 +153,37 @@ fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
                     let _ = call("cloudCancel", json!({ "requestId": id })).await;
                 });
             }
-            glib::Propagation::Proceed
         }
     });
 
+    let label = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    label.add_css_class("ola-login-title");
+    label.set_halign(gtk::Align::Center);
+    label.append(&icon("monitor", 29));
+    label.append(&gtk::Label::new(Some("欧拉老师云盘")));
+    body.append(&label);
     let stack = gtk::Stack::new();
     let switcher = gtk::StackSwitcher::new();
     switcher.set_stack(Some(&stack));
-    switcher.set_halign(gtk::Align::Center);
+    switcher.set_hexpand(true);
+    switcher.add_css_class("ola-login-tabs");
     body.append(&switcher);
     let qr = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let status = status_label("正在连接欧拉云端…");
+    let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    tile.set_halign(gtk::Align::Center);
+    tile.add_css_class("ola-login-qr");
+    qr.append(&tile);
+    let status = gtk::Label::new(Some("正在连接欧拉云端…"));
+    status.set_wrap(true);
+    status.set_justify(gtk::Justification::Center);
+    status.add_css_class("ola-login-caption");
     qr.append(&status);
     stack.add_titled(&qr, Some("qr"), "扫码登录");
     stack.add_titled(&password_form(attempt.clone()), Some("user"), "用户名登录");
     body.append(&stack);
 
     let restart = gtk::Button::with_label("重新连接");
+    restart.set_visible(false);
     restart.connect_clicked(glib::clone!(
         #[weak]
         window,
@@ -146,13 +208,14 @@ fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
             Ok(info) => info,
             Err(error) => {
                 status.set_text(&error.to_string());
+                restart.set_visible(true);
                 return;
             }
         };
         attempt.ready.set(true);
-        status.set_text("请用欧拉老师扫一扫，确认登录白板。");
+        status.set_text("用欧拉老师移动端扫码");
         if let Ok(image) = qr_image(&info) {
-            qr.append(&image);
+            tile.append(&image);
         }
         if let Some(url) = info["url"].as_str() {
             let browser = gtk::LinkButton::with_label(url, "在授权页登录");
@@ -195,6 +258,7 @@ fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
                 Err(error) => {
                     attempt.ready.set(false);
                     status.set_text(&error.to_string());
+                    restart.set_visible(true);
                     return;
                 }
             }
@@ -202,6 +266,7 @@ fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
         attempt.ready.set(false);
         if !attempt.closed.get() {
             status.set_text("登录请求已过期，请重新连接。");
+            restart.set_visible(true);
         }
     });
 }
@@ -210,7 +275,7 @@ fn qr_image(info: &Value) -> Result<gtk::Image> {
     let size = info["size"].as_u64().context("二维码无尺寸")?;
     let path = info["path"].as_str().context("二维码无内容")?;
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="230" height="230" viewBox="0 0 {size} {size}"><rect width="{size}" height="{size}" fill="white"/><path fill="black" d="{path}"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="250" height="250" viewBox="0 0 {size} {size}"><rect width="{size}" height="{size}" fill="white"/><path fill="black" d="{path}"/></svg>"#
     );
     let loader = gdk_pixbuf::PixbufLoader::with_type("svg")?;
     loader.write(svg.as_bytes())?;
@@ -219,12 +284,13 @@ fn qr_image(info: &Value) -> Result<gtk::Image> {
     let png = pixels.save_to_bufferv("png", &[])?;
     let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))?;
     let image = gtk::Image::from_paintable(Some(&texture));
-    image.set_pixel_size(230);
+    image.set_pixel_size(250);
     Ok(image)
 }
 
 fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.add_css_class("ola-password-form");
     let username = gtk::Entry::builder()
         .max_length(45)
         .placeholder_text("用户名")

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
     <gresource prefix="/com/github/flxzt/rnote/">
+        <file compressed="true">classroom/paper-dots.svg</file>
         <file compressed="true" preprocess="xml-stripblanks">ui/dialogs/dialogs.ui</file>
         <file compressed="true" preprocess="xml-stripblanks">ui/dialogs/export.ui</file>
         <file compressed="true" preprocess="xml-stripblanks">ui/dialogs/import.ui</file>
@@ -35,6 +36,27 @@
         <file compressed="true" preprocess="xml-stripblanks">ui/strokewidthpicker.ui</file>
         <file compressed="true" preprocess="xml-stripblanks">ui/unitentry.ui</file>
         <file compressed="true" preprocess="xml-stripblanks">ui/workspacebrowser.ui</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-components-symbolic.svg">classroom/icons/ola-components-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-folder-symbolic.svg">classroom/icons/ola-folder-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-restore-symbolic.svg">classroom/icons/ola-restore-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-fullscreen-symbolic.svg">classroom/icons/ola-fullscreen-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-cursor-symbolic.svg">classroom/icons/ola-cursor-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-pen-symbolic.svg">classroom/icons/ola-pen-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-eraser-symbolic.svg">classroom/icons/ola-eraser-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-shape-symbolic.svg">classroom/icons/ola-shape-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-undo-symbolic.svg">classroom/icons/ola-undo-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-redo-symbolic.svg">classroom/icons/ola-redo-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-plus-symbolic.svg">classroom/icons/ola-plus-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-minus-symbolic.svg">classroom/icons/ola-minus-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-left-symbolic.svg">classroom/icons/ola-left-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-right-symbolic.svg">classroom/icons/ola-right-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-x-symbolic.svg">classroom/icons/ola-x-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-image-symbolic.svg">classroom/icons/ola-image-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-pdf-symbolic.svg">classroom/icons/ola-pdf-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-html-symbolic.svg">classroom/icons/ola-html-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-more-symbolic.svg">classroom/icons/ola-more-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-menu-symbolic.svg">classroom/icons/ola-menu-symbolic.svg</file>
+        <file compressed="true" alias="icons/scalable/actions/ola-monitor-symbolic.svg">classroom/icons/ola-monitor-symbolic.svg</file>
         <file compressed="true">icons/scalable/actions/add-page-symbolic.svg</file>
         <file compressed="true">icons/scalable/actions/appwindow-fullscreen-symbolic.svg</file>
         <file compressed="true">icons/scalable/actions/canvasmenu-symbolic.svg</file>

@@ -6,7 +6,9 @@ use gtk4::{
     prelude::*,
     subclass::prelude::*,
 };
-use rnote_engine::pens::{PenMode, PenStyle, pensconfig::selectorconfig::SelectorStyle};
+#[cfg(not(windows))]
+use rnote_engine::pens::pensconfig::selectorconfig::SelectorStyle;
+use rnote_engine::pens::{PenMode, PenStyle};
 
 mod imp {
     use super::*;
@@ -112,6 +114,16 @@ impl RnPenPicker {
         self.imp().redo_button.get()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn geometry_button(&self) -> Button {
+        self.imp().geometry_button.get()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn toolbox(&self) -> Box {
+        self.imp().toolbox.get()
+    }
+
     pub(crate) fn init(&self, appwindow: &RnAppWindow) {
         let imp = self.imp();
 
@@ -199,6 +211,7 @@ impl RnPenPicker {
             }
         ));
 
+        #[cfg(not(windows))]
         imp.geometry_button.connect_clicked(clone!(
             #[weak]
             appwindow,
@@ -217,6 +230,7 @@ impl RnPenPicker {
                 button.add_css_class("suggested-action");
             }
         ));
+        #[cfg(not(windows))]
         imp.selector_toggle.connect_clicked(clone!(
             #[weak]
             appwindow,
@@ -230,6 +244,7 @@ impl RnPenPicker {
                 geometry.remove_css_class("suggested-action");
             }
         ));
+        #[cfg(not(windows))]
         imp.selector_toggle.connect_toggled(clone!(
             #[weak(rename_to = geometry)]
             imp.geometry_button,

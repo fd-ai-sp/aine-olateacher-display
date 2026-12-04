@@ -307,8 +307,22 @@ impl DrawableOnDoc for Selector {
                 }
             }
             SelectorState::ModifySelection {
-                selection_bounds, ..
-            } => Some(selection_bounds.extend_by(Self::RESIZE_NODE_SIZE / total_zoom)),
+                selection_bounds,
+                selection,
+                ..
+            } => {
+                let mut bounds = selection_bounds.extend_by(Self::RESIZE_NODE_SIZE / total_zoom);
+                let handles = classroom::selection_handles(
+                    engine_view.store,
+                    selection,
+                    engine_view.config.pens_config.selector_config.style,
+                );
+                if handles.len() > 1 {
+                    bounds.maxs.y =
+                        selection_bounds.maxs.y + classroom::ROTATE_DRAW_EXTENT / total_zoom;
+                }
+                Some(bounds)
+            }
         }
     }
 
@@ -354,7 +368,16 @@ impl DrawableOnDoc for Selector {
                             );
                         }
                     }
-                    SelectorStyle::Rectangle | SelectorStyle::Geometry => {
+                    SelectorStyle::Geometry => {
+                        if let (Some(first), Some(last)) = (path.first(), path.last()) {
+                            let rect = kurbo::Rect::from_points(
+                                first.pos.to_kurbo_point(),
+                                last.pos.to_kurbo_point(),
+                            );
+                            classroom::draw_fit_frame(cx, rect, total_zoom);
+                        }
+                    }
+                    SelectorStyle::Rectangle => {
                         if let Some(first) = path.first()
                             && let Some(last) = path.last()
                         {
@@ -427,6 +450,15 @@ impl DrawableOnDoc for Selector {
                 selection_bounds,
                 ..
             } => {
+                let handles = classroom::selection_handles(
+                    engine_view.store,
+                    selection,
+                    engine_view.config.pens_config.selector_config.style,
+                );
+                if !handles.is_empty() {
+                    classroom::draw_shape_selection(cx, *selection_bounds, &handles, total_zoom);
+                    return cx.restore().map_err(|e| anyhow::anyhow!("{e:?}"));
+                }
                 // Draw the highlight for the selected strokes
                 for stroke in engine_view.store.get_strokes_ref(selection) {
                     if let Err(e) = stroke.draw_highlight(cx, engine_view.camera.total_zoom()) {
@@ -443,13 +475,6 @@ impl DrawableOnDoc for Selector {
                     engine_view.document.config.background.color,
                 )?;
 
-                if engine_view.config.pens_config.selector_config.style == SelectorStyle::Geometry {
-                    for pos in classroom::handles(engine_view.store, selection) {
-                        let node = kurbo::Circle::new(pos.to_kurbo_point(), 7. / total_zoom);
-                        cx.fill(node, &piet::Color::WHITE);
-                        cx.stroke(node, &piet::Color::rgb8(22, 112, 88), 2. / total_zoom);
-                    }
-                }
                 match modify_state {
                     ModifyState::Rotate {
                         rotation_center,

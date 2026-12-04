@@ -1,6 +1,7 @@
 //! Store the classroom scene and its independently editable Rnote objects in one atomic file.
 use crate::{
     Engine,
+    document::{Background, background::PatternStyle},
     engine::EngineSnapshot,
     fileformats::{FileFormatLoader, FileFormatSaver, rnoteformat::RnoteFile},
     pens::selector::geometry_fit::school,
@@ -260,6 +261,39 @@ const WIDTH: f64 = 1200.;
 const HEIGHT: f64 = 560.;
 const SCENE_KEY: &str = "olaClassroomV1";
 
+/// The standard classroom paper is also available as a regular Rnote background.
+pub fn classroom_paper() -> Background {
+    Background {
+        color: Color::new(252. / 255., 250. / 255., 243. / 255., 1.),
+        pattern: PatternStyle::Dots,
+        pattern_color: Color::new(189. / 255., 201. / 255., 183. / 255., 0.55),
+        pattern_size: Vector2::splat(22.),
+    }
+}
+
+/// Older classroom files displayed the themed paper in the shell and stored
+/// default Rnote paper settings in the snapshot. Restore that appearance on import.
+pub(crate) fn restore_classroom_paper(data: &ijson::IValue, snapshot: &mut EngineSnapshot) {
+    if !data
+        .as_object()
+        .is_some_and(|object| object.contains_key(SCENE_KEY))
+    {
+        return;
+    }
+    let config = &mut snapshot.document.config;
+    let default = Background::default();
+    let background = &config.background;
+    if background.color == default.color
+        && background.pattern == default.pattern
+        && background.pattern_color == default.pattern_color
+        && background.pattern_size == default.pattern_size
+    {
+        config.background = classroom_paper();
+        config.format.show_borders = false;
+        config.format.show_origin_indicator = false;
+    }
+}
+
 /// The WebView previews and the native document use the same line segments for grids and axes.
 pub const FRAME_TEMPLATES: &str = include_str!("classroom_frames.json");
 type FrameTemplates = HashMap<String, Vec<[[f64; 2]; 2]>>;
@@ -387,84 +421,89 @@ pub(crate) fn component_shapes(
     Ok(vec![shape])
 }
 
-/// Add the component as native shapes in a single undoable insertion.
+/// Build the same native geometry for the catalog preview and on-canvas placement.
+pub fn classroom_component_shapes(key: &str, center: Vector2, width: f64) -> Result<Vec<Shape>> {
+    let point = |x: f64, y: f64| center + Vector2::new(x, y) * width;
+    let frame = |aspect: f64| {
+        let y = 0.5 / aspect;
+        vec![
+            point(-0.5, -y),
+            point(0.5, -y),
+            point(0.5, y),
+            point(-0.5, y),
+        ]
+    };
+    let (kind, points) = match key {
+        "line" | "arrow" => (key, vec![point(-0.5, 0.25), point(0.5, -0.25)]),
+        "rect" => (key, frame(1.6)),
+        "square" => ("rect", frame(1.)),
+        "circle" => (key, vec![center, point(0.5, 0.5)]),
+        "ellipse" => (key, vec![center, point(0.5, 0.3)]),
+        "triangle" => (
+            key,
+            vec![point(0., -0.4), point(0.5, 0.35), point(-0.5, 0.35)],
+        ),
+        "polyline" => (
+            key,
+            vec![
+                point(-0.5, 0.3),
+                point(-0.2, -0.2),
+                point(0.2, 0.2),
+                point(0.5, -0.3),
+            ],
+        ),
+        "polygon" => (
+            key,
+            vec![
+                point(-0.5, 0.),
+                point(-0.2, -0.35),
+                point(0.25, -0.3),
+                point(0.5, 0.1),
+                point(0., 0.35),
+            ],
+        ),
+        "foci_ellipse" => (key, vec![point(-0.3, 0.), point(0.3, 0.), point(0., -0.32)]),
+        "quadbez" => (
+            key,
+            vec![point(-0.5, 0.3), point(-0.1, -0.45), point(0.5, 0.2)],
+        ),
+        "cubbez" => (
+            key,
+            vec![
+                point(-0.5, 0.25),
+                point(-0.2, -0.5),
+                point(0.2, 0.5),
+                point(0.5, -0.25),
+            ],
+        ),
+        _ if FRAMES.contains_key(key) => (key, frame(100. / 64.)),
+        _ => {
+            let template = school::get(key).context("找不到课堂组件")?;
+            let points = if template.form == school::Form::Polygon {
+                let polygon = &template.variants[0][0];
+                let end = polygon.len() - usize::from(polygon.first() == polygon.last());
+                polygon[..end]
+                    .iter()
+                    .map(|p| point(p[0] - 0.5, (p[1] - 0.5) / template.aspect))
+                    .collect()
+            } else {
+                frame(template.aspect)
+            };
+            (key, points)
+        }
+    };
+    component_shapes(kind, &points, 0., 0)
+}
+
 impl Engine {
+    /// Add the component as native shapes in a single undoable insertion.
     pub fn insert_classroom_component(
         &mut self,
         key: &str,
         center: Vector2,
         width: f64,
     ) -> Result<crate::WidgetFlags> {
-        let point = |x: f64, y: f64| center + Vector2::new(x, y) * width;
-        let frame = |aspect: f64| {
-            let y = 0.5 / aspect;
-            vec![
-                point(-0.5, -y),
-                point(0.5, -y),
-                point(0.5, y),
-                point(-0.5, y),
-            ]
-        };
-        let (kind, points) = match key {
-            "line" | "arrow" => (key, vec![point(-0.5, 0.25), point(0.5, -0.25)]),
-            "rect" => (key, frame(1.6)),
-            "square" => ("rect", frame(1.)),
-            "circle" => (key, vec![center, point(0.5, 0.5)]),
-            "ellipse" => (key, vec![center, point(0.5, 0.3)]),
-            "triangle" => (
-                key,
-                vec![point(0., -0.4), point(0.5, 0.35), point(-0.5, 0.35)],
-            ),
-            "polyline" => (
-                key,
-                vec![
-                    point(-0.5, 0.3),
-                    point(-0.2, -0.2),
-                    point(0.2, 0.2),
-                    point(0.5, -0.3),
-                ],
-            ),
-            "polygon" => (
-                key,
-                vec![
-                    point(-0.5, 0.),
-                    point(-0.2, -0.35),
-                    point(0.25, -0.3),
-                    point(0.5, 0.1),
-                    point(0., 0.35),
-                ],
-            ),
-            "foci_ellipse" => (key, vec![point(-0.3, 0.), point(0.3, 0.), point(0., -0.32)]),
-            "quadbez" => (
-                key,
-                vec![point(-0.5, 0.3), point(-0.1, -0.45), point(0.5, 0.2)],
-            ),
-            "cubbez" => (
-                key,
-                vec![
-                    point(-0.5, 0.25),
-                    point(-0.2, -0.5),
-                    point(0.2, 0.5),
-                    point(0.5, -0.25),
-                ],
-            ),
-            _ if FRAMES.contains_key(key) => (key, frame(100. / 64.)),
-            _ => {
-                let template = school::get(key).context("找不到课堂组件")?;
-                let points = if template.form == school::Form::Polygon {
-                    let polygon = &template.variants[0][0];
-                    let end = polygon.len() - usize::from(polygon.first() == polygon.last());
-                    polygon[..end]
-                        .iter()
-                        .map(|p| point(p[0] - 0.5, (p[1] - 0.5) / template.aspect))
-                        .collect()
-                } else {
-                    frame(template.aspect)
-                };
-                (key, points)
-            }
-        };
-        let shapes = component_shapes(kind, &points, 0., 0)?;
+        let shapes = classroom_component_shapes(key, center, width)?;
         let style = {
             let mut config = self.config.write();
             let shaper = &mut config.pens_config.shaper_config;

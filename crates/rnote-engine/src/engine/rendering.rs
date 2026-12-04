@@ -162,6 +162,7 @@ impl Engine {
         &self,
         snapshot: &gtk4::Snapshot,
         surface_bounds: p2d::bounding_volume::Aabb,
+        draw_page_shadow: bool,
     ) -> anyhow::Result<()> {
         use crate::engine::visual_debug;
         use crate::engine_view;
@@ -175,7 +176,9 @@ impl Engine {
         snapshot.save();
         snapshot.transform(Some(&camera_transform));
 
-        self.draw_document_shadow_to_gtk_snapshot(snapshot);
+        if draw_page_shadow {
+            self.draw_document_shadow_to_gtk_snapshot(snapshot);
+        }
 
         let (non_highlighter_keys, highlighter_keys) = self
             .store

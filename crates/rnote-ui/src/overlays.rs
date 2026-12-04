@@ -116,6 +116,11 @@ impl RnOverlays {
         self.imp().toast_overlay.get()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn toolbar_overlay(&self) -> Overlay {
+        self.imp().toolbar_overlay.get()
+    }
+
     pub(crate) fn progressbar(&self) -> ProgressBar {
         self.imp().progressbar.get()
     }

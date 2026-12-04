@@ -1,3 +1,5 @@
+use super::classroom::{chrome, drawer_heading};
+use super::classroom_chrome::{Drawer, icon};
 use crate::{RnAppWindow, utils::atomic_save_to_file_future};
 use adw::prelude::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -109,6 +111,7 @@ struct Node {
     id: String,
     name: String,
     mime: String,
+    date: String,
 }
 
 impl Node {
@@ -117,6 +120,12 @@ impl Node {
             id: row["id"].as_str()?.into(),
             name: row["name"].as_str()?.into(),
             mime: row["mime"].as_str().unwrap_or_default().into(),
+            date: row["updatedAt"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(10)
+                .collect(),
         })
     }
 }
@@ -135,6 +144,7 @@ enum Action {
 
 fn action_button(label: &str, tx: &mpsc::UnboundedSender<Action>, action: Action) -> gtk::Button {
     let button = gtk::Button::with_label(label);
+    button.add_css_class("ola-drive-action");
     let tx = tx.clone();
     button.connect_clicked(move |_| {
         let _ = tx.unbounded_send(action.clone());
@@ -143,20 +153,28 @@ fn action_button(label: &str, tx: &mpsc::UnboundedSender<Action>, action: Action
 }
 
 async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
-    let (dialog, body) = panel(window, "我的云盘", 680, 540);
+    let Some(chrome) = chrome(window) else { return };
+    chrome.set_connected(true);
+    let dialog = window.upcast_ref::<gtk::Window>();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.add_css_class("ola-drive");
+    body.set_vexpand(true);
+    body.append(&drawer_heading(window, "我的云盘", Some(owner)));
     let (tx, mut rx) = mpsc::unbounded();
     let closed = Rc::new(Cell::new(false));
-    dialog.connect_close_request({
+    body.connect_parent_notify({
         let closed = closed.clone();
         let tx = tx.clone();
-        move |_| {
-            closed.set(true);
-            let _ = tx.unbounded_send(Action::Close);
-            glib::Propagation::Proceed
+        move |body| {
+            if body.parent().is_none() {
+                closed.set(true);
+                let _ = tx.unbounded_send(Action::Close);
+            }
         }
     });
 
     let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    navigation.add_css_class("ola-drive-nav");
     let parent = action_button("上一级", &tx, Action::Parent);
     let refresh = action_button("刷新", &tx, Action::Refresh);
     let location = status_label("");
@@ -164,12 +182,12 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
     navigation.append(&parent);
     navigation.append(&location);
     navigation.append(&refresh);
-    body.append(&status_label(owner));
     body.append(&navigation);
 
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
-    list.add_css_class("boxed-list");
+    list.add_css_class("ola-drive-list");
+    body.append(&drive_filters(&list));
     body.append(
         &gtk::ScrolledWindow::builder()
             .vexpand(true)
@@ -179,16 +197,19 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
     );
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer.append(&action_button("另存板书到本目录", &tx, Action::Save(false)));
-    footer.append(&action_button(
-        "另存板书到默认目录",
-        &tx,
-        Action::Save(true),
-    ));
+    footer.add_css_class("ola-drive-footer");
+    footer.set_homogeneous(true);
+    footer.append(&action_button("另存到当前目录", &tx, Action::Save(false)));
+    footer.append(&action_button("另存到默认目录", &tx, Action::Save(true)));
     body.append(&footer);
     let status = status_label("");
+    status.add_css_class("ola-drive-status");
     body.append(&status);
 
+    let width = (window.width() / 4)
+        .clamp(354, 426)
+        .min(window.width().saturating_sub(26).max(300));
+    chrome.open(window, Drawer::Drive, width, &body);
     let mut folders: Vec<Node> = vec![];
     let _ = tx.unbounded_send(Action::Refresh);
     while let Some(action) = rx.next().await {
@@ -226,29 +247,9 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                         let Some(node) = Node::from_row(row) else {
                             continue;
                         };
-                        let title = status_label(&node.name);
-                        title.set_hexpand(true);
-                        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                        line.set_margin_top(7);
-                        line.set_margin_bottom(7);
-                        line.set_margin_start(9);
-                        line.set_margin_end(9);
-                        line.append(&title);
-                        if row["nodeType"] == "folder" {
-                            line.append(&action_button("进入", &tx, Action::Folder(node)));
-                        } else {
-                            line.append(&action_button("打开", &tx, Action::Open(node.clone())));
-                            if image_file(&node.mime, &extension(&node.name)) {
-                                line.append(&action_button(
-                                    "插入白板",
-                                    &tx,
-                                    Action::Insert(node.clone()),
-                                ));
-                            }
-                            line.append(&action_button("下载", &tx, Action::Download(node)));
-                        }
-                        list.append(&line);
+                        list.append(&file_row(node, row["nodeType"] == "folder", &tx));
                     }
+                    chrome.update_drive_badge(rows.len());
                     let display = std::iter::once("我的云盘")
                         .chain(folders.iter().map(|node| node.name.as_str()))
                         .collect::<Vec<_>>()
@@ -282,7 +283,7 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                     }
                     match &action {
                         Action::Download(_) => {
-                            download(&dialog, &binding, file).await?;
+                            download(dialog, &binding, file).await?;
                             status.set_text("");
                         }
                         Action::Insert(_) => {
@@ -305,11 +306,11 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                                     )
                                     .await?;
                             }
-                            dialog.close();
+                            chrome.close_kind(Drawer::Drive);
                         }
                         _ => {
-                            if open_file(window, &dialog, &binding, file).await? {
-                                dialog.close();
+                            if open_file(window, dialog, &binding, file).await? {
+                                chrome.close_kind(Drawer::Drive);
                             }
                             status.set_text("");
                         }
@@ -326,7 +327,7 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                                 .unwrap_or_default(),
                         )
                     };
-                    if save_board(window, &dialog, &binding, parent).await? {
+                    if save_board(window, dialog, &binding, parent).await? {
                         window
                             .overlays()
                             .dispatch_toast_text("板书已另存到云盘", None);
@@ -349,6 +350,92 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
         list.set_sensitive(true);
         footer.set_sensitive(true);
     }
+}
+
+fn drive_filters(list: &gtk::ListBox) -> gtk::Box {
+    let filters = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    filters.set_homogeneous(true);
+    filters.add_css_class("ola-drive-filters");
+    let selected = Rc::new(Cell::new("all"));
+    list.set_filter_func({
+        let selected = selected.clone();
+        move |row| {
+            selected.get() == "all"
+                || row.child().is_some_and(|child| {
+                    child.has_css_class(selected.get()) || child.has_css_class("folder")
+                })
+        }
+    });
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (label, key) in [("全部", "all"), ("图片", "image"), ("文档", "document")] {
+        let button = gtk::ToggleButton::with_label(label);
+        if let Some(first) = first.as_ref() {
+            button.set_group(Some(first));
+        } else {
+            button.set_active(true);
+            first = Some(button.clone());
+        }
+        button.connect_toggled(glib::clone!(
+            #[weak]
+            list,
+            #[strong]
+            selected,
+            move |button| if button.is_active() {
+                selected.set(key);
+                list.invalidate_filter();
+            }
+        ));
+        filters.append(&button);
+    }
+    filters
+}
+
+fn file_row(node: Node, folder: bool, tx: &mpsc::UnboundedSender<Action>) -> gtk::Box {
+    let image = image_file(&node.mime, &extension(&node.name));
+    let (kind, symbol) = if folder {
+        ("folder", "folder")
+    } else if image {
+        ("image", "image")
+    } else if node.mime.starts_with("text/html") {
+        ("document", "html")
+    } else {
+        ("document", "pdf")
+    };
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    row.add_css_class("ola-drive-file");
+    row.add_css_class(kind);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let emblem = icon(symbol, 21);
+    emblem.add_css_class("ola-drive-file-icon");
+    line.append(&emblem);
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    labels.set_hexpand(true);
+    let title = status_label(&node.name);
+    title.add_css_class("ola-drive-file-name");
+    labels.append(&title);
+    if !node.date.is_empty() {
+        let date = status_label(&node.date);
+        date.add_css_class("ola-drive-date");
+        labels.append(&date);
+    }
+    line.append(&labels);
+    if folder {
+        line.append(&action_button("进入", tx, Action::Folder(node)));
+        row.append(&line);
+        return row;
+    }
+    row.append(&line);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    buttons.set_halign(gtk::Align::End);
+    buttons.append(&action_button("打开", tx, Action::Open(node.clone())));
+    if image {
+        let insert = action_button("插入白板", tx, Action::Insert(node.clone()));
+        insert.add_css_class("ola-primary");
+        buttons.append(&insert);
+    }
+    buttons.append(&action_button("另存为", tx, Action::Download(node)));
+    row.append(&buttons);
+    row
 }
 
 fn extension(name: &str) -> String {

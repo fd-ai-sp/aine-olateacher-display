@@ -8,7 +8,7 @@ use rnote_compose::Transformable;
 use rnote_compose::ext::AabbExt;
 use rnote_compose::shapes::Shape;
 use rnote_compose::shapes::Shapeable;
-use rnote_compose::style::Composer;
+use rnote_compose::style::{Composer, smooth::SmoothOptions};
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +52,18 @@ impl Content for ShapeStroke {
     }
 
     fn update_geometry(&mut self) {
+        // The textured renderer supports lines and pen paths. Older classroom files
+        // may also contain textured polygons produced by converting pencil strokes.
+        if let Style::Textured(options) = &self.style
+            && !matches!(self.shape, Shape::Line(_))
+        {
+            self.style = Style::Smooth(SmoothOptions {
+                stroke_width: options.stroke_width,
+                stroke_color: options.stroke_color,
+                pressure_curve: options.pressure_curve,
+                ..Default::default()
+            });
+        }
         self.hitboxes = self.gen_hitboxes_int();
     }
 }
