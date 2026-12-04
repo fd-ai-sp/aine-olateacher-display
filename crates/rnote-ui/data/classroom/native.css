@@ -332,29 +332,38 @@
 .ola-large-screen .ola-drive-filters > button { min-height: 48px; }
 
 .ola-login-card {
-  background: @ola-chrome;
-  color: @ola-ink;
-  border: 1px solid #94afa1;
-  border-radius: 14px;
-  padding: 9px 12px 10px;
+  min-width: 276px;
+  font-size: 12px;
+  padding: 8px 11px;
 }
+.ola-large-screen .ola-login-card { min-width: 296px; font-size: 13px; }
 .ola-login-card .ola-drawer-heading { margin: 0; }
+.ola-login-card .ola-panel-title { font-size: 16px; }
+.ola-large-screen .ola-login-card .ola-panel-title { font-size: 17px; }
+.ola-login-card .ola-muted { font-size: 11px; }
+.ola-large-screen .ola-login-card .ola-muted { font-size: 12px; }
 .ola-login-card button {
   color: @ola-teal;
   border-radius: 8px;
-  min-height: 40px;
-  box-shadow: none;
-  background: transparent;
+  min-height: 34px;
+  padding: 0 8px;
 }
-.ola-login-card button:hover { background: #edf3ec; }
+.ola-login-card .ola-drawer-heading button.ola-icon-button {
+  min-width: 34px;
+  min-height: 34px;
+  color: @ola-ink;
+}
+.ola-large-screen .ola-login-card .ola-drawer-heading button.ola-icon-button {
+  min-width: 40px;
+  min-height: 40px;
+}
 .ola-login-tabs {
-  padding: 0;
-  border: 1px solid #bdcfc2;
+  padding: 2px;
+  background: #edf0e9;
   border-radius: 9px;
 }
 .ola-login-tabs button {
   min-width: 0;
-  font-size: 14px;
   font-weight: 700;
 }
 .ola-login-tabs button:checked { color: white; background: @ola-teal; }
@@ -362,21 +371,17 @@
   background: white;
   border-radius: 9px;
   padding: 5px;
-  margin: 2px 0 0;
   box-shadow: 0 2px 8px rgba(41, 61, 45, 0.08);
 }
-.ola-login-caption { font-size: 13px; font-weight: 650; }
-.ola-login-card .ola-login-browser { padding: 0 5px; font-size: 13px; }
-.ola-password-form { margin-top: 4px; }
-.ola-login-field-label { font-size: 14px; font-weight: 650; }
+.ola-login-caption { color: @ola-muted; font-weight: 600; }
+.ola-login-field-label { font-weight: 650; }
 .ola-password-form entry, .ola-password-form passwordentry, .ola-password-form dropdown > button {
-  min-height: 40px;
-  padding: 0 11px;
+  min-height: 34px;
+  padding: 0 9px;
   border: 1px solid @ola-line;
   border-radius: 9px;
   background: white;
   color: @ola-ink;
-  font-size: 14px;
 }
 .ola-password-form entry:focus-within, .ola-password-form passwordentry:focus-within,
 .ola-password-form dropdown > button:focus-visible {
@@ -385,22 +390,20 @@
   outline: none;
 }
 .ola-login-card button.ola-login-submit {
-  min-height: 42px;
   padding: 0 14px;
   background: @ola-teal;
   color: white;
-  font-size: 14px;
   font-weight: 600;
 }
 .ola-login-card button.ola-login-submit:hover { background: #104b3d; }
 .ola-login-card button.ola-login-submit:disabled { color: #66756b; background: #e9eee9; }
-.ola-login-card.ola-large-screen button,
-.ola-login-card.ola-large-screen entry,
-.ola-login-card.ola-large-screen passwordentry { min-height: 48px; }
+.ola-large-screen .ola-login-card button,
+.ola-large-screen .ola-login-card entry,
+.ola-large-screen .ola-login-card passwordentry { min-height: 40px; }
 .ola-login-status { color: @ola-muted; }
 .ola-login-status.error { color: #963d28; }
 .ola-account-card { border-radius: 9px; padding: 9px; background: #ebf4ed; }
-.ola-account-name { font-size: 18px; font-weight: 750; }
+.ola-account-name { font-size: 15px; font-weight: 750; }
 
 .ola-dock.compact { margin: 0 4px 8px; padding: 4px; border-radius: 14px; }
 .ola-dock.compact button.ola-tool, .ola-dock.compact button.ola-ink-button {

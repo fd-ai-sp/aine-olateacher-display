@@ -1,6 +1,7 @@
 use super::classroom::{chrome, drawer_heading};
-use super::classroom_chrome::icon;
+use super::classroom_chrome::clear;
 use super::classroom_cloud::{call, clear_downloads, show_drive, status_label};
+use super::classroom_tools::ResourcePanel;
 use crate::RnAppWindow;
 use adw::prelude::*;
 use anyhow::{Context, Result, ensure};
@@ -13,62 +14,42 @@ use std::{
 };
 
 pub(super) fn show_connection(window: &RnAppWindow) {
+    let Some(chrome) = chrome(window) else { return };
     let large = window
         .overlays()
         .toolbar_overlay()
         .has_css_class("ola-large-screen");
-    let dialog = adw::Dialog::builder()
-        .title("课堂连接")
-        .follows_content_size(true)
-        .build();
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    card.set_width_request(if large { 356 } else { 336 });
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card.add_css_class("ola-popup-card");
     card.add_css_class("ola-login-card");
-    if large {
-        card.add_css_class("ola-large-screen");
-    }
-    let heading = drawer_heading(window, "课堂连接", Some("欧拉老师云盘"));
-    // The same heading style is used on the drawers. This close button only dismisses login.
-    if let Some(close) = heading.last_child().and_downcast::<gtk::Button>() {
-        heading.remove(&close);
-    }
-    let close = gtk::Button::new();
-    close.add_css_class("ola-icon-button");
-    close.set_child(Some(&icon("x", 19)));
-    close.set_tooltip_text(Some("关闭课堂连接"));
-    close.update_property(&[gtk::accessible::Property::Label("关闭课堂连接")]);
-    close.connect_clicked(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| {
-            dialog.close();
-        }
-    ));
-    heading.append(&close);
-    card.append(&heading);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    card.append(&body);
+    card.append(&drawer_heading(window, "课堂连接", Some("欧拉老师云盘")));
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.append(&status_label("正在读取课堂账号…"));
-    dialog.set_child(Some(&card));
-    dialog.present(Some(window));
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&body)
+        .build();
+    card.append(&scroll);
+    if !chrome.open_resource(ResourcePanel::Connection, &card) {
+        return;
+    }
     let window = window.downgrade();
     glib::spawn_future_local(async move {
         let account = call("cloudStatus", Value::Null).await;
-        let Some(window) = window.upgrade().filter(|_| dialog.is_mapped()) else {
+        let Some(window) = window.upgrade().filter(|_| card.parent().is_some()) else {
             return;
         };
-        if let Some(child) = body.first_child() {
-            body.remove(&child);
-        }
+        clear(&body);
         match account {
-            Ok(account) if account.is_null() => login(&window, &dialog, &body, large),
-            Ok(account) => show_account(&window, &dialog, &body, account),
+            Ok(account) if account.is_null() => login(&window, &card, &body, large),
+            Ok(account) => show_account(&window, &card, &body, account),
             Err(error) => body.append(&status_label(&error.to_string())),
         }
     });
 }
 
-fn show_account(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, account: Value) {
+fn show_account(window: &RnAppWindow, card: &gtk::Box, body: &gtk::Box, account: Value) {
     if let Some(chrome) = chrome(window) {
         chrome.set_connected(true);
     }
@@ -93,11 +74,11 @@ fn show_account(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, acc
     actions.append(&drive);
     drive.connect_clicked(glib::clone!(
         #[weak]
-        dialog,
-        #[weak]
         window,
         move |_| {
-            dialog.close();
+            if let Some(chrome) = chrome(&window) {
+                chrome.close_resource(ResourcePanel::Connection);
+            }
             show_drive(&window);
         }
     ));
@@ -106,28 +87,29 @@ fn show_account(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, acc
     body.append(&actions);
     logout.connect_clicked(glib::clone!(
         #[weak]
-        dialog,
+        card,
         #[weak]
         window,
         move |button| {
             button.set_sensitive(false);
             let binding = account["binding"].clone();
             glib::spawn_future_local(async move {
-                match call("cloudLogout", json!({ "binding": binding })).await {
+                let result = call("cloudLogout", json!({ "binding": binding })).await;
+                if let Some(chrome) = chrome(&window).filter(|_| card.parent().is_some()) {
+                    chrome.close_resource(ResourcePanel::Connection);
+                }
+                match result {
                     Ok(_) => {
                         clear_downloads(binding.as_str());
                         if let Some(chrome) = chrome(&window) {
                             chrome.set_connected(false);
-                            chrome.close();
                         }
-                        dialog.close();
                         window
                             .overlays()
                             .dispatch_toast_text("已退出课堂账号", None);
                     }
                     Err(error) => {
                         window.overlays().dispatch_toast_error(&error.to_string());
-                        dialog.close();
                     }
                 }
             });
@@ -142,7 +124,7 @@ struct LoginAttempt {
     finished: Cell<bool>,
 }
 
-fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: bool) {
+fn login(window: &RnAppWindow, card: &gtk::Box, body: &gtk::Box, large: bool) {
     if let Some(chrome) = chrome(window) {
         chrome.set_connected(false);
     }
@@ -152,9 +134,13 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
         ready: Cell::new(false),
         finished: Cell::new(false),
     });
-    dialog.connect_closed({
+    // Close, Escape and tool changes all detach the floating panel from the dock.
+    card.connect_parent_notify({
         let attempt = attempt.clone();
-        move |_| {
+        move |card| {
+            if card.parent().is_some() {
+                return;
+            }
             attempt.closed.set(true);
             if !attempt.finished.get() {
                 let id = attempt.id.clone();
@@ -172,7 +158,7 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
     switcher.set_hexpand(true);
     switcher.add_css_class("ola-login-tabs");
     body.append(&switcher);
-    let qr = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let qr = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tile.set_halign(gtk::Align::Center);
     tile.add_css_class("ola-login-qr");
@@ -180,16 +166,13 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
     let status = gtk::Label::new(Some("正在连接欧拉云端…"));
     status.set_wrap(true);
     status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    status.set_max_width_chars(18);
+    status.set_max_width_chars(24);
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     status.set_lines(2);
     status.connect_label_notify(|label| label.set_tooltip_text(Some(&label.label())));
     status.set_justify(gtk::Justification::Center);
     status.add_css_class("ola-login-caption");
-    let help = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    help.set_halign(gtk::Align::Center);
-    help.append(&status);
-    qr.append(&help);
+    qr.append(&status);
     stack.add_titled(&qr, Some("qr"), "扫码登录");
     stack.add_titled(&password_form(attempt.clone()), Some("user"), "用户名登录");
     body.append(&stack);
@@ -199,18 +182,17 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
     restart.connect_clicked(glib::clone!(
         #[weak]
         window,
-        #[weak]
-        dialog,
-        move |_| {
-            dialog.close();
-            show_connection(&window);
-        }
+        move |_| show_connection(&window)
     ));
     body.append(&restart);
 
-    let dialog = dialog.downgrade();
+    let card = card.downgrade();
+    let body = body.clone();
     let window = window.downgrade();
     glib::spawn_future_local(async move {
+        if attempt.closed.get() {
+            return;
+        }
         let result = call("cloudStart", json!({ "requestId": attempt.id })).await;
         if attempt.closed.get() {
             let _ = call("cloudCancel", json!({ "requestId": attempt.id })).await;
@@ -226,13 +208,8 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
         };
         attempt.ready.set(true);
         status.set_text("用欧拉老师移动端扫码");
-        if let Ok(image) = qr_image(&info, if large { 216 } else { 196 }) {
+        if let Ok(image) = qr_image(&info, if large { 196 } else { 184 }) {
             tile.append(&image);
-        }
-        if let Some(url) = info["url"].as_str() {
-            let browser = gtk::LinkButton::with_label(url, "在授权页登录");
-            browser.add_css_class("ola-login-browser");
-            help.append(&browser);
         }
 
         let interval = info["interval"].as_u64().unwrap_or(2);
@@ -251,12 +228,10 @@ fn login(window: &RnAppWindow, dialog: &adw::Dialog, body: &gtk::Box, large: boo
             match outcome {
                 Ok(reply) if reply["status"] == "approved" => {
                     attempt.finished.set(true);
-                    if let Some(dialog) = dialog.upgrade() {
-                        dialog.close();
-                    }
-                    if let Some(window) = window.upgrade() {
+                    if let (Some(window), Some(card)) = (window.upgrade(), card.upgrade()) {
+                        clear(&body);
+                        show_account(&window, &card, &body, reply["account"].clone());
                         window.overlays().dispatch_toast_text("白板已登录", None);
-                        show_connection(&window);
                     }
                     return;
                 }
@@ -468,7 +443,7 @@ fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
                     match reply["status"].as_str() {
                         Some("approved") => status.set_text("正在确认授权…"),
                         Some("passwordChangeRequired") => {
-                            status.set_text("请通过扫码页的授权链接修改初始密码。")
+                            status.set_text("请先修改初始密码，或使用欧拉老师移动端扫码。")
                         }
                         _ => anyhow::bail!("账号授权未完成，请重试"),
                     }

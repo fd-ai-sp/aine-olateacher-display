@@ -1236,39 +1236,61 @@ fn exercise_single_board(window: &RnAppWindow) {
     assert!(context.block_on(open(&original)).unwrap().is_some());
 }
 
-fn verify_compact_connection(dialog: &adw::Dialog, large: bool) -> gtk::Widget {
-    let card = dialog.child().unwrap();
-    wait_for(|| (card.width() > 0 && card.height() > 0).then_some(()));
+fn connection_panel(window: &RnAppWindow) -> Option<gtk::Box> {
     assert!(
-        card.width() <= 376 && card.height() <= if large { 435 } else { 410 },
+        AdwApplicationWindowExt::visible_dialog(window).is_none(),
+        "classroom connection belongs above More on the board"
+    );
+    widgets(window).into_iter().find_map(|widget| {
+        (widget.has_css_class("ola-login-card") && widget.is_mapped() && widget.width() > 0)
+            .then(|| widget.downcast::<gtk::Box>().unwrap())
+    })
+}
+
+fn connection_qr(card: &gtk::Box) -> Option<gtk::Widget> {
+    widgets(card).into_iter().find(|widget| {
+        widget.has_css_class("ola-login-qr")
+            && widget
+                .first_child()
+                .is_some_and(|image| image.is_mapped() && image.width() > 0)
+    })
+}
+
+fn verify_compact_connection(window: &RnAppWindow, card: &gtk::Box, large: bool) {
+    let bounds = card.compute_bounds(window).unwrap();
+    let anchor = named(window, "ola-more-trigger")
+        .compute_bounds(window)
+        .unwrap();
+    let gap = anchor.y() - bounds.bottom_right().y();
+    assert!(
+        (0. ..=20.).contains(&gap)
+            && ((bounds.x() + bounds.width() * 0.5) - (anchor.x() + anchor.width() * 0.5)).abs()
+                <= 20.,
+        "classroom connection {bounds:?} must be anchored just above More {anchor:?}"
+    );
+    assert!(
+        card.width() <= 330 && card.height() <= if large { 350 } else { 330 },
         "compact classroom connection is {}×{}",
         card.width(),
         card.height()
     );
-    let close = find_button(dialog, "关闭课堂连接").unwrap();
-    assert!(close.height() >= if large { 48 } else { 40 });
+    let close = find_button(card, "收起").unwrap();
+    assert!(close.height() >= if large { 40 } else { 34 });
+    assert!(find_button(card, "在授权页登录").is_none());
     println!("Classroom connection {}×{}", card.width(), card.height());
-    card
 }
 
 fn exercise_password_login(window: &RnAppWindow) {
-    let dialog = || AdwApplicationWindowExt::visible_dialog(window);
     press(&open_more(window), "课堂连接");
-    let qr_dialog = wait_for(|| {
-        let current = dialog()?;
-        widgets(&current)
-            .iter()
-            .any(|widget| widget.is::<gtk::LinkButton>() && widget.is_mapped())
-            .then_some(current)
-    });
+    let card = wait_for(|| connection_panel(window).filter(|card| connection_qr(card).is_some()));
     let large = window
         .overlays()
         .toolbar_overlay()
         .has_css_class("ola-large-screen");
-    let card = verify_compact_connection(&qr_dialog, large);
+    verify_compact_connection(window, &card, large);
     let qr_height = card.height();
-    press(&qr_dialog, "用户名登录");
-    let form = widgets(&qr_dialog);
+    press(&card, "用户名登录");
+    let form = widgets(&card);
     let username = form
         .iter()
         .find_map(|w| w.downcast_ref::<gtk::Entry>())
@@ -1278,7 +1300,7 @@ fn exercise_password_login(window: &RnAppWindow) {
         .find_map(|w| w.downcast_ref::<gtk::PasswordEntry>())
         .unwrap();
     let label = |text: &str| {
-        widgets(&qr_dialog)
+        widgets(&card)
             .into_iter()
             .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
             .find(|label| label.label() == text && label.is_mapped())
@@ -1288,8 +1310,8 @@ fn exercise_password_login(window: &RnAppWindow) {
         ("密码", password.upcast_ref()),
     ] {
         let caption = label(text).expect("the login field must have a visible label");
-        let bounds = caption.compute_bounds(&qr_dialog).unwrap();
-        assert!(bounds.y() + bounds.height() <= field.compute_bounds(&qr_dialog).unwrap().y());
+        let bounds = caption.compute_bounds(&card).unwrap();
+        assert!(bounds.bottom_right().y() < field.compute_bounds(&card).unwrap().y());
     }
     wait_for(|| (card.height() < qr_height).then_some(()));
     let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
@@ -1297,9 +1319,9 @@ fn exercise_password_login(window: &RnAppWindow) {
 
     username.set_text("li");
     password.set_text("incorrect");
-    press(&qr_dialog, "登录");
+    press(&card, "登录");
     let platform = wait_for(|| {
-        widgets(&qr_dialog).into_iter().find_map(|widget| {
+        widgets(&card).into_iter().find_map(|widget| {
             widget
                 .downcast::<gtk::DropDown>()
                 .ok()
@@ -1308,7 +1330,7 @@ fn exercise_password_login(window: &RnAppWindow) {
     });
     assert!(label("所属平台").is_some());
     platform.set_selected(1);
-    press(&qr_dialog, "登录");
+    press(&card, "登录");
     let denied = "账号、密码或授权无效，请重新确认";
     wait_for(|| label(denied).map(|_| ()));
     username.set_text("chen");
@@ -1318,7 +1340,7 @@ fn exercise_password_login(window: &RnAppWindow) {
     assert!(label(denied).is_none());
     password.emit_by_name::<()>("activate", &[]);
     wait_for(|| {
-        widgets(&dialog()?)
+        widgets(&connection_panel(window)?)
             .into_iter()
             .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
             .any(|label| label.label() == "陈老师" && label.is_mapped())
@@ -1421,21 +1443,23 @@ fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
         .overlays()
         .toolbar_overlay()
         .has_css_class("ola-large-screen");
-    if visible_dialog().is_none() {
+    if connection_panel(window).is_none() {
+        // The signed-out cloud entry also opens classroom connection. Test that closing it
+        // returns to the board and a fresh login stays above More.
+        press(&open_more(window), "资料库");
+        let first =
+            wait_for(|| connection_panel(window).filter(|card| connection_qr(card).is_some()));
+        press(&first, "收起");
+        wait_for(|| connection_panel(window).is_none().then_some(()));
+
         press(&open_more(window), "课堂连接");
-        wait_for(|| {
-            widgets(&visible_dialog()?)
-                .into_iter()
-                .filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok())
-                .find(|link| link.is_mapped())
+        let (card, tile) = wait_for(|| {
+            let card = connection_panel(window)?;
+            let tile = connection_qr(&card)?;
+            Some((card, tile))
         });
-        let dialog = visible_dialog().unwrap();
-        verify_compact_connection(&dialog, large_login);
+        verify_compact_connection(window, &card, large_login);
         capture_preview_at_scale(window, "mock-classroom-qr.png", scale as f32);
-        let tile = widgets(&dialog)
-            .into_iter()
-            .find(|w| w.has_css_class("ola-login-qr"))
-            .unwrap();
         capture_native_region(
             window,
             "mock-classroom-qr-symbol.png",
@@ -1444,12 +1468,10 @@ fn exercise_cloud_board(window: &RnAppWindow, more_size: (i32, i32)) {
         );
     }
     let account = wait_for(|| {
-        let dialog = visible_dialog()?;
-        widgets(&dialog)
-            .into_iter()
-            .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
-            .any(|button| button.label().as_deref() == Some("打开我的云盘") && button.is_mapped())
-            .then_some(dialog)
+        let card = connection_panel(window)?;
+        find_button(&card, "打开我的云盘")?
+            .is_mapped()
+            .then_some(card)
     });
     press(&account, "打开我的云盘");
     let compact = verify_drive_layout(window, more_size, if large_login { 48. } else { 40. });

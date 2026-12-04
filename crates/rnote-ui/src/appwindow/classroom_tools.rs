@@ -55,6 +55,7 @@ const SIZE_KEY: &str = "classroom-large-controls";
 
 #[derive(Clone, Copy)]
 pub(super) enum ResourcePanel {
+    Connection,
     Drive,
     Catalog,
 }
@@ -62,6 +63,7 @@ pub(super) enum ResourcePanel {
 impl ResourcePanel {
     fn name(self) -> &'static str {
         match self {
+            Self::Connection => "connection",
             Self::Drive => "drive",
             Self::Catalog => "catalog",
         }
