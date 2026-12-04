@@ -21,8 +21,8 @@ SubCaption 3 " · 正在打开白板"
 ManifestDPIAware true
 ShowInstDetails nevershow
 AutoCloseWindow true
-SetCompressor /FINAL /SOLID lzma
-SetCompressorDictSize 64
+; The portable payload is unpacked on every launch, so favor faster decoding.
+SetCompressor /FINAL /SOLID zlib
 VIProductVersion "${BoardVersion}.${BOARD_4}"
 VIAddVersionKey "ProductName" "欧拉白板"
 VIAddVersionKey "FileDescription" "欧拉白板便携版"
@@ -69,6 +69,7 @@ Function .onGUIInit
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "正在打开欧拉白板", i 0x5000000E, i 0, i 0, i r1, i r2, p $HWNDPARENT, p 0, p 0, p 0)p.s'
   Pop $startupPicture
   SendMessage $startupPicture ${STM_SETIMAGE} 0 $startupBitmap
+  System::Call 'kernel32::SetEnvironmentVariableW(w "OLA_WHITEBOARD_PORTABLE_CARD", w "1")'
 FunctionEnd
 !delfile "${startupDib}"
 
@@ -88,6 +89,60 @@ FunctionEnd
 Function .onGUIEnd
   SendMessage $startupPicture ${STM_SETIMAGE} 0 0
   System::Call 'gdi32::DeleteObject(p $startupBitmap)'
+FunctionEnd
+
+Function RunWhiteboard
+  ; Keep the launcher card up while the GUI thread keeps pumping paint messages.
+  StrCpy $3 "$PLUGINSDIR\Whiteboard\bin\OlaWhiteboard.exe"
+  StrCpy $4 '"$3" $2'
+  ; STARTUPINFOW and PROCESS_INFORMATION use the x86 NSIS stub's pointer size.
+  System::Call '*(i 68, p 0, p 0, p 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, &i2 0, &i2 0, p 0, p 0, p 0, p 0)p.r7'
+  System::Call '*(p, p, i, i)p.r8'
+  System::Call 'kernel32::CreateProcessW(w r3, w r4, p 0, p 0, i 0, i 0, p 0, w r9, p r7, p r8)i.r0'
+  System::Free $7
+  ${If} $0 = 0
+    System::Free $8
+    SetErrors
+    Return
+  ${EndIf}
+  System::Call '*$8(p.r5, p.r7, i.r6, i)'
+  System::Free $8
+  System::Call 'kernel32::CloseHandle(p r7)'
+
+  ; The child presents its board only when WebView2 is ready. Also allow any titled
+  ; failure window or native document window to replace the card.
+  ${Do}
+    System::Call 'kernel32::WaitForSingleObject(p r5, i 25)i.r0'
+    ${If} $0 != 258 ; WAIT_TIMEOUT
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $3 0
+    ${Do}
+      System::Call 'user32::FindWindowExW(p 0, p r3, p 0, p 0)p.r3'
+      ${If} $3 = 0
+        ${ExitDo}
+      ${EndIf}
+      System::Call 'user32::GetWindowThreadProcessId(p r3, *i.r1)'
+      ${If} $1 = $6
+        System::Call 'user32::IsWindowVisible(p r3)i.r1'
+        ${If} $1 != 0
+          System::Call 'user32::GetWindowTextLengthW(p r3)i.r1'
+          ${If} $1 > 0
+            Goto wait_for_exit
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${Loop}
+  ${Loop}
+wait_for_exit:
+  HideWindow
+  ; Keep the extracted files until the child exits and forward its exit code.
+  System::Call 'kernel32::WaitForSingleObject(p r5, i -1)'
+  System::Call 'kernel32::GetExitCodeProcess(p r5, *i.r0)i.r1'
+  System::Call 'kernel32::CloseHandle(p r5)'
+  ${If} $1 = 0
+    SetErrors
+  ${EndIf}
 FunctionEnd
 
 Section
@@ -142,9 +197,8 @@ runtime_ready:
   System::Call 'kernel32::SetEnvironmentVariableW(w "WEBVIEW2_USER_DATA_FOLDER", w "$1\OlaTeacherDisplay\webview")'
   SetOutPath "$9"
   ${GetParameters} $2
-  HideWindow
   ClearErrors
-  ExecWait '"$PLUGINSDIR\Whiteboard\bin\OlaWhiteboard.exe" $2' $0
+  Call RunWhiteboard
   IfErrors launch_error
   ; Wait for GDBus to release the portable files before NSIS removes them.
   StrCpy $3 0
@@ -167,6 +221,7 @@ extract_error:
   MessageBox MB_ICONSTOP "未能展开白板运行文件。请检查 Windows 临时目录的可用空间及文件权限。"
   Goto failed
 launch_error:
+  HideWindow
   MessageBox MB_ICONSTOP "白板程序启动失败。"
 failed:
   SetErrorLevel 1

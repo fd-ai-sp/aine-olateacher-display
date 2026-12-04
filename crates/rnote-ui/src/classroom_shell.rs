@@ -432,7 +432,7 @@ fn startup_card() -> gtk4::DrawingArea {
     card
 }
 
-// Match the portable launcher's work-area center across the extraction/application handoff.
+// Center the installed application's startup card in the work area.
 fn center_startup(window: &ApplicationWindow) {
     let Some(surface) = window.surface().and_downcast::<gdk4_win32::Win32Surface>() else {
         return;
@@ -457,9 +457,33 @@ fn center_startup(window: &ApplicationWindow) {
     }
 }
 
+fn show_startup_card(app: &Application, board: &ApplicationWindow) -> ApplicationWindow {
+    let startup = ApplicationWindow::builder()
+        .application(app)
+        .title("欧拉白板")
+        .decorated(false)
+        .resizable(false)
+        .default_width(540)
+        .default_height(270)
+        .build();
+    startup.set_child(Some(&startup_card()));
+    let board = board.downgrade();
+    startup.connect_close_request(move |_| {
+        if let Some(board) = board.upgrade()
+            && !board.is_visible()
+        {
+            board.close();
+        }
+        glib::Propagation::Proceed
+    });
+    startup.present();
+    center_startup(&startup);
+    startup
+}
+
 fn attach(
     window: &ApplicationWindow,
-    startup: &ApplicationWindow,
+    startup: Option<&ApplicationWindow>,
     root: PathBuf,
     doc: Option<PathBuf>,
 ) -> Result<()> {
@@ -512,16 +536,19 @@ fn attach(
     let weak_window = window.downgrade();
     let on_loaded = {
         let window = weak_window.clone();
-        let startup = startup.downgrade();
+        let startup = startup.map(ApplicationWindow::downgrade);
         move |event: wry::PageLoadEvent, url: String| {
+            let card = startup.as_ref().and_then(|window| window.upgrade());
             if matches!(event, wry::PageLoadEvent::Finished)
                 && url == format!("{ORIGIN}/index.html")
                 && let Some(window) = window.upgrade()
-                && let Some(startup) = startup.upgrade()
-                && startup.is_visible()
+                && !window.is_visible()
+                && (startup.is_none() || card.as_ref().is_some_and(WidgetExt::is_visible))
             {
                 window.present();
-                startup.close();
+                if let Some(card) = card {
+                    card.close();
+                }
             }
         }
     };
@@ -690,9 +717,16 @@ pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
     if doc.is_some() {
         app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     }
+    // The portable launcher keeps its own card visible until this process has a window.
+    let launcher_has_card =
+        std::env::var_os("OLA_WHITEBOARD_PORTABLE_CARD").is_some_and(|value| value == "1");
     app.connect_activate(move |app| {
-        if let Some(w) = app.windows().into_iter().find(|w| w.is_visible()) {
-            w.present();
+        let windows = app.windows();
+        if !windows.is_empty() {
+            // A second activation can arrive while the first board is still hidden during startup.
+            if let Some(window) = windows.iter().find(|window| window.is_visible()) {
+                window.present();
+            }
             return;
         }
         let w = ApplicationWindow::builder()
@@ -704,40 +738,24 @@ pub fn run(doc: Option<PathBuf>) -> glib::ExitCode {
             .build();
         w.maximize();
         gtk4::prelude::WidgetExt::realize(&w);
-        let startup = ApplicationWindow::builder()
-            .application(app)
-            .title("欧拉白板")
-            .decorated(false)
-            .resizable(false)
-            .default_width(540)
-            .default_height(270)
-            .build();
-        startup.set_child(Some(&startup_card()));
-        let board = w.downgrade();
-        startup.connect_close_request(move |_| {
-            if let Some(board) = board.upgrade()
-                && !board.is_visible()
-            {
-                board.close();
-            }
-            glib::Propagation::Proceed
-        });
-        startup.present();
-        center_startup(&startup);
+        let startup = (!launcher_has_card).then(|| show_startup_card(app, &w));
         let doc = doc.clone();
         let root = glib::user_data_dir().join("OlaTeacherDisplay");
         // Let GTK paint the startup card before starting the synchronous WebView2 initialization.
         glib::idle_add_local_once(move || {
-            if startup.is_visible()
-                && let Err(e) = attach(&w, &startup, root, doc)
-            {
+            if startup.as_ref().is_some_and(|card| !card.is_visible()) {
+                return;
+            }
+            if let Err(e) = attach(&w, startup.as_ref(), root, doc) {
                 let message = gtk4::Label::new(Some(&format!(
                     "打开欧拉白板失败，请检查 Microsoft Edge WebView2 运行时。\n{e}"
                 )));
                 message.set_wrap(true);
                 w.set_child(Some(&message));
                 w.present();
-                startup.close();
+                if let Some(card) = startup {
+                    card.close();
+                }
                 tracing::error!("classroom window: {e}");
             }
         });
