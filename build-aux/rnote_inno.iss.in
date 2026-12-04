@@ -4,7 +4,8 @@
 #define MyAppURL "https://olateacher.amdox.com.cn/"
 #define MyAppExeName "OlaWhiteboard.exe"
 #define MyAppAssocName MyAppName + "板书文件"
-#define MyAppAssocExt ".rnote"
+#define MyAppAssocExt ".olabn"
+#define MyLegacyAssocExt ".rnote"
 #define MyAppAssocKey "OlaTeacher.Whiteboard.rnote"
 
 #ifdef ClassroomPayload
@@ -132,9 +133,11 @@ Source: "{#meson_build_root}\{#build_exe_name}"; DestDir: "{app}\bin"; DestName:
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppAssocName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExt}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\{#MyLegacyAssocExt}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\{#MyAppExeName}"",0"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\{#MyAppExeName}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: "{#MyAppAssocExt}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: "{#MyLegacyAssocExt}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"

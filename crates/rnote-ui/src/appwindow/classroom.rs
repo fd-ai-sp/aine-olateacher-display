@@ -105,24 +105,6 @@ pub(super) fn chrome(window: &RnAppWindow) -> Option<&Chrome> {
     window.imp().classroom.get()
 }
 
-/// Convert a classroom title into a single file name for local or cloud saving.
-pub(super) fn board_file_name(title: &str) -> Option<String> {
-    let title = title.trim();
-    let stem = title
-        .rsplit_once('.')
-        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("rnote"))
-        .map_or(title, |(stem, _)| stem.trim_end());
-    if stem.is_empty()
-        || stem.ends_with('.')
-        || stem
-            .chars()
-            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
-    {
-        return None;
-    }
-    Some(format!("{stem}.rnote"))
-}
-
 /// Stage the next board before asking about edits. Close the outgoing page only at commit.
 pub(super) async fn replace_board(
     window: &RnAppWindow,

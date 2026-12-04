@@ -1,5 +1,5 @@
-use super::classroom::board_file_name;
 use super::classroom_chrome::icon;
+use crate::filetype::board_file_name;
 use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper, dialogs};
 use adw::prelude::*;
 use futures::channel::oneshot;
@@ -203,7 +203,8 @@ async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas], names: &[S
         // Changing the title uses Save As so the original file is kept.
         if let Some(file) = canvas.output_file().filter(|file| {
             file.basename()
-                .is_some_and(|basename| basename.to_string_lossy().eq_ignore_ascii_case(name))
+                .and_then(|basename| board_file_name(&basename.to_string_lossy()))
+                .is_some_and(|current| current.eq_ignore_ascii_case(name))
         }) {
             window.overlays().progressbar_start_pulsing();
             let result = canvas.save_document_to_file(&file).await;

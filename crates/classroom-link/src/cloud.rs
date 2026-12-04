@@ -362,8 +362,10 @@ impl CloudDrive {
         let name = name.trim();
         ensure!(
             name.chars().count() <= 200
-                && name.to_ascii_lowercase().ends_with(".rnote")
-                && name.len() > ".rnote".len()
+                && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                    !stem.trim().is_empty()
+                        && (ext.eq_ignore_ascii_case("olabn") || ext.eq_ignore_ascii_case("rnote"))
+                })
                 && !name
                     .chars()
                     .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)),
@@ -379,6 +381,7 @@ impl CloudDrive {
         );
 
         let boundary = Uuid::new_v4().simple().to_string();
+        // The cloud upload route identifies native board bytes by their legacy .rnote suffix.
         let header = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"board.rnote\"\r\nContent-Type: application/octet-stream\r\n\r\n"
         );

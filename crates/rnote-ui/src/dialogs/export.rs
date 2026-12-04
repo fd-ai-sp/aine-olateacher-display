@@ -3,6 +3,7 @@
 // Imports
 use crate::RnStrokeContentPreview;
 use crate::canvas::{self, RnCanvas};
+use crate::filetype::{BOARD_EXT, board_file_name};
 use crate::{RnAppWindow, config};
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -31,15 +32,9 @@ pub(crate) async fn dialog_save_doc_as_with_name(
     // See the limitations on FileChooserNative
     // https://gtk-rs.org/gtk3-rs/stable/latest/docs/gtk/struct.FileChooserNative.html#win32-details--gtkfilechooserdialognative-win32
     let filter = FileFilter::new();
-    if cfg!(target_os = "windows") {
-        filter.add_pattern("*.rnote");
-    } else {
-        filter.add_mime_type("application/rnote");
-    }
-    if cfg!(target_os = "macos") {
-        filter.add_suffix("rnote");
-    }
-    filter.set_name(Some(&gettext(".rnote")));
+    filter.add_pattern(&format!("*.{BOARD_EXT}"));
+    filter.add_suffix(BOARD_EXT);
+    filter.set_name(Some(&format!(".{BOARD_EXT}")));
 
     // create the list of filters
     let filter_list = gio::ListStore::new::<FileFilter>();
@@ -53,26 +48,25 @@ pub(crate) async fn dialog_save_doc_as_with_name(
         .default_filter(&filter)
         .build();
 
-    // Set the output file as default, else at least the current workspace directory
-    let output_file = canvas.output_file();
-    if let Some(output_file) = output_file.as_ref().filter(|_| suggested_name.is_none()) {
-        filedialog.set_initial_file(Some(output_file));
-    } else {
-        let folder = output_file.and_then(|file| file.parent()).or_else(|| {
+    // Save As starts alongside the existing file, with the current board extension.
+    let folder = canvas
+        .output_file()
+        .and_then(|file| file.parent())
+        .or_else(|| {
             appwindow
                 .sidebar()
                 .workspacebrowser()
                 .dir_list_dir()
                 .map(gio::File::for_path)
         });
-        if let Some(folder) = folder.as_ref() {
-            filedialog.set_initial_folder(Some(folder));
-        }
-
-        let file_name =
-            suggested_name.map_or_else(|| canvas.doc_title_display() + ".rnote", str::to_owned);
-        filedialog.set_initial_name(Some(&file_name));
+    if let Some(folder) = folder.as_ref() {
+        filedialog.set_initial_folder(Some(folder));
     }
+    let file_name = suggested_name
+        .map(str::to_owned)
+        .or_else(|| board_file_name(&canvas.doc_title_display()))
+        .unwrap_or_else(|| format!("{}.{BOARD_EXT}", gettext("New Document")));
+    filedialog.set_initial_name(Some(&file_name));
 
     match filedialog.save_future(Some(appwindow)).await {
         Ok(selected_file) => {
@@ -93,9 +87,6 @@ pub(crate) async fn dialog_save_doc_as_with_name(
                 Err(e) => {
                     error!("Saving document failed, Err: {e:?}");
 
-                    if suggested_name.is_none() {
-                        canvas.set_output_file(None);
-                    }
                     appwindow
                         .overlays()
                         .dispatch_toast_error(&gettext("Saving document failed"));

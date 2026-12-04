@@ -2,6 +2,7 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
    <mime-type type="application/rnote">
      <comment>Rnote notes file type</comment>
+     <glob pattern="*.olabn"/>
      <glob pattern="*.rnote"/>
      <icon name="@APP_ID@-application-rnote"/>
      <generic-icon name="@APP_ID@-application-rnote"/>

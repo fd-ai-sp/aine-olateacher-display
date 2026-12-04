@@ -1,6 +1,7 @@
-use super::classroom::{board_file_name, chrome, drawer_heading, replace_board};
+use super::classroom::{chrome, drawer_heading, replace_board};
 use super::classroom_chrome::{Drawer, icon};
 use super::classroom_exit::BoardChange;
+use crate::filetype::{board_file_name, is_board_extension};
 use crate::{RnAppWindow, utils::atomic_save_to_file_future};
 use adw::prelude::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -562,7 +563,7 @@ async fn open_file(
     closed: &Cell<bool>,
 ) -> Result<bool> {
     let ext = extension(&file.name);
-    if ext == "rnote" {
+    if is_board_extension(&ext) {
         let board = replace_board(window, BoardChange::Import, async |canvas| {
             let flags = canvas
                 .load_in_rnote_bytes(file.bytes, Option::<&Path>::None)

@@ -1,4 +1,4 @@
-"""Check that the Windows whiteboard opens a native window and a legacy board."""
+"""Check that the Windows whiteboard opens natively and round-trips a board."""
 import argparse
 import ctypes
 from ctypes import wintypes as W
@@ -152,8 +152,10 @@ def run_native(application, run_root, document=None, edit=False):
     }
     args = [application.resolve()]
     copied_document = None
+    title = "欧拉白板"
     if document:
-        copied_document = Path(shutil.copy2(document, run_root / "旧版 板书.rnote"))
+        title = "测试 板书"
+        copied_document = Path(shutil.copy2(document, run_root / (title + document.suffix)))
         args.append(copied_document)
     launcher = subprocess.Popen(args, cwd=run_root, env=env)
     root = psutil.Process(launcher.pid)
@@ -173,7 +175,6 @@ def run_native(application, run_root, document=None, edit=False):
             if "portable" not in application.stem.lower():
                 pids.add(launcher.pid)
             windows = visible_boards(pids)
-            title = "旧版 板书" if document else "欧拉白板"
             board = next((hwnd for hwnd, current in windows.items() if title in current), None)
             if board:
                 print("Native whiteboard window is visible", flush=True)

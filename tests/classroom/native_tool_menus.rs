@@ -920,12 +920,12 @@ fn exercise_single_board(window: &RnAppWindow) {
     canvas.load_in_text("尚未保存的讲解".into(), None).unwrap();
     assert!(canvas.unsaved_changes());
 
-    let incoming_path = scratch.path().join("下一课.rnote");
+    let incoming_path = scratch.path().join("下一课.olabn");
     let mut engine = rnote_engine::Engine::default();
     engine.document.config.background.pattern =
         rnote_engine::document::background::PatternStyle::Lines;
     let incoming_bytes =
-        futures::executor::block_on(engine.save_as_rnote_bytes("下一课.rnote".into()))
+        futures::executor::block_on(engine.save_as_rnote_bytes("下一课.olabn".into()))
             .unwrap()
             .unwrap();
     std::fs::write(&incoming_path, &incoming_bytes).unwrap();
@@ -1139,15 +1139,18 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     });
     press(&account, "打开我的云盘");
 
-    let row = wait_for(|| {
-        widgets(window).into_iter().find(|widget| {
-            widget.has_css_class("ola-drive-file")
-                && widgets(widget)
-                    .into_iter()
-                    .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
-                    .any(|label| label.label() == "云盘三角形.rnote")
+    let drive_row = |title: &str| {
+        wait_for(|| {
+            widgets(window).into_iter().find(|widget| {
+                widget.has_css_class("ola-drive-file")
+                    && widgets(widget)
+                        .into_iter()
+                        .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                        .any(|label| label.label() == title)
+            })
         })
-    });
+    };
+    let row = drive_row("云盘三角形.rnote");
     press(&row, "打开");
     let confirm = wait_for(visible_dialog);
     assert_eq!(confirm.title().as_str(), "导入板书");
@@ -1199,6 +1202,28 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     assert_eq!(result.as_str(), "板书已另存到云盘");
     assert_eq!(window.active_tab_canvas().unwrap(), imported);
     assert!(imported.output_file().is_none());
+
+    press(window, "资料库");
+    press(&drive_row("我的白板"), "进入");
+    press(&drive_row("菜单另存测试.olabn"), "打开");
+    let reopened = wait_for(|| {
+        window
+            .active_tab_canvas()
+            .filter(|canvas| canvas.doc_title_display() == "菜单另存测试")
+    });
+    assert_eq!(window.n_tabs_open(), 1);
+    assert_eq!(
+        reopened
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .len(),
+        imported
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .len()
+    );
 }
 
 fn exercise_exit(window: &RnAppWindow) {
@@ -1272,7 +1297,7 @@ fn exercise_exit(window: &RnAppWindow) {
     assert!(!window.is_visible());
     let saved = if rename {
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        std::fs::read(scratch.path().join("更名后的板书.rnote")).unwrap()
+        std::fs::read(scratch.path().join("更名后的板书.olabn")).unwrap()
     } else {
         std::fs::read(&path).unwrap()
     };

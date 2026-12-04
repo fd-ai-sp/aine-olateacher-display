@@ -107,7 +107,7 @@ def main():
         assert process.wait(timeout=110) == 0, "native GTK test failed"
         original, copy = server.whiteboard_nodes
         assert original["name"] == "云盘三角形.rnote"
-        assert copy["name"] == "菜单另存测试.rnote"
+        assert copy["name"] == "菜单另存测试.olabn", copy["name"]
         assert copy["parentId"] == WHITEBOARDS and copy["id"] != original["id"]
     finally:
         if process.poll() is None:

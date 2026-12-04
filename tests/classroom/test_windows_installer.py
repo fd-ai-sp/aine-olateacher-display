@@ -78,6 +78,8 @@ class CurrentUserSetup(unittest.TestCase):
         self.assertNotIn("14CA6E6F-6384-467B-B139-D6305C0F4431", self.setup["AppId"])
         self.assertIn('"OlaWhiteboard.exe"', self.script)
         self.assertIn('"OlaTeacher.Whiteboard.rnote"', self.script)
+        self.assertIn('#define MyAppAssocExt ".olabn"', self.script)
+        self.assertIn('#define MyLegacyAssocExt ".rnote"', self.script)
         for line in self.script.splitlines():
             if line.startswith("Root:"):
                 self.assertTrue(line.startswith("Root: HKCU;"), line)

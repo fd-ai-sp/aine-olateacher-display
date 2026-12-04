@@ -11,6 +11,7 @@ pub(crate) use workspacesbar::RnWorkspacesBar;
 
 // Imports
 use crate::appwindow::RnAppWindow;
+use crate::filetype::{BOARD_EXT, LEGACY_BOARD_EXT};
 use gtk4::{
     Button, CompositeTemplate, ConstantExpression, CustomFilter, CustomSorter, DirectoryList,
     FileFilter, FilterChange, FilterListModel, Grid, Label, ListItem, ListView, MultiSorter,
@@ -507,7 +508,8 @@ fn create_folders_sorter() -> MultiSorter {
 fn create_notes_filter() -> EveryFilter {
     let file_filter = FileFilter::new();
     file_filter.add_mime_type("application/rnote");
-    file_filter.add_suffix("rnote");
+    file_filter.add_suffix(BOARD_EXT);
+    file_filter.add_suffix(LEGACY_BOARD_EXT);
     let hidden_filter = create_hidden_filter();
 
     let every_filter = EveryFilter::new();

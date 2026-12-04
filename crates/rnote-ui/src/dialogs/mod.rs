@@ -7,6 +7,7 @@ use crate::appwindow::RnAppWindow;
 use crate::canvas::RnCanvas;
 use crate::canvaswrapper::RnCanvasWrapper;
 use crate::config;
+use crate::filetype::BOARD_EXT;
 use crate::workspacebrowser::workspacesbar::RnWorkspaceRow;
 use crate::{RnIconPicker, globals};
 use adw::prelude::*;
@@ -185,18 +186,16 @@ pub(crate) async fn dialog_close_tab(appwindow: &RnAppWindow, tab_page: &adw::Ta
     {
         let base_title = canvas.doc_title_display();
         let mut test_save_file =
-            gio::File::for_path(save_folder_path.join(base_title.clone() + ".rnote"));
+            gio::File::for_path(save_folder_path.join(format!("{base_title}.{BOARD_EXT}")));
         let mut doc_postfix = 0;
 
         // increment as long as as files with same name exist
         while gio::File::query_exists(&test_save_file, gio::Cancellable::NONE) {
             doc_postfix += 1;
-            test_save_file = gio::File::for_path(save_folder_path.join(
-                base_title.clone()
-                    + crate::utils::FILE_DUP_SUFFIX_DELIM
-                    + &doc_postfix.to_string()
-                    + ".rnote",
-            ));
+            test_save_file = gio::File::for_path(save_folder_path.join(format!(
+                "{base_title}{}{doc_postfix}.{BOARD_EXT}",
+                crate::utils::FILE_DUP_SUFFIX_DELIM,
+            )));
         }
         save_file = Some(test_save_file);
     }
@@ -310,25 +309,21 @@ pub(crate) async fn dialog_close_window(appwindow: &RnAppWindow) {
         {
             let base_title = canvas.doc_title_display();
             let mut test_save_file = if doc_postfix == 0 {
-                gio::File::for_path(save_folder_path.join(base_title.clone() + ".rnote"))
+                gio::File::for_path(save_folder_path.join(format!("{base_title}.{BOARD_EXT}")))
             } else {
-                gio::File::for_path(save_folder_path.join(
-                    base_title.clone()
-                        + crate::utils::FILE_DUP_SUFFIX_DELIM
-                        + &doc_postfix.to_string()
-                        + ".rnote",
-                ))
+                gio::File::for_path(save_folder_path.join(format!(
+                    "{base_title}{}{doc_postfix}.{BOARD_EXT}",
+                    crate::utils::FILE_DUP_SUFFIX_DELIM,
+                )))
             };
 
             // increment as long as as files with same name exist
             while gio::File::query_exists(&test_save_file, gio::Cancellable::NONE) {
                 doc_postfix += 1;
-                test_save_file = gio::File::for_path(save_folder_path.join(
-                    base_title.clone()
-                        + crate::utils::FILE_DUP_SUFFIX_DELIM
-                        + &doc_postfix.to_string()
-                        + ".rnote",
-                ));
+                test_save_file = gio::File::for_path(save_folder_path.join(format!(
+                    "{base_title}{}{doc_postfix}.{BOARD_EXT}",
+                    crate::utils::FILE_DUP_SUFFIX_DELIM,
+                )));
             }
             save_file = Some(test_save_file);
             // increment for next iteration

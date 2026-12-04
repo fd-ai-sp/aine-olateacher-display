@@ -2,6 +2,7 @@
 
 // Imports
 use crate::canvas::RnCanvas;
+use crate::filetype::{BOARD_EXT, LEGACY_BOARD_EXT};
 use crate::{RnAppWindow, config};
 use adw::prelude::*;
 use anyhow::anyhow;
@@ -16,19 +17,21 @@ use rnote_engine::engine::import::{PdfImportPageSpacing, PdfImportPagesType};
 use std::sync::Arc;
 use tracing::{debug, error};
 
-/// Opens a new rnote save file in a new tab
+/// Open a board with the current or legacy extension.
 pub(crate) async fn filedialog_open_doc(appwindow: &RnAppWindow) {
     let filter = FileFilter::new();
     // note : mimetypes are not supported with the native file picker on windows
     // See the limitations on FileChooserNative
     // https://gtk-rs.org/gtk3-rs/stable/latest/docs/gtk/struct.FileChooserNative.html#win32-details--gtkfilechooserdialognative-win32
     if cfg!(target_os = "windows") {
-        filter.add_pattern("*.rnote");
+        filter.add_pattern(&format!("*.{BOARD_EXT}"));
+        filter.add_pattern(&format!("*.{LEGACY_BOARD_EXT}"));
     } else {
         filter.add_mime_type("application/rnote");
     }
-    filter.add_suffix("rnote");
-    filter.set_name(Some(&gettext(".rnote")));
+    filter.add_suffix(BOARD_EXT);
+    filter.add_suffix(LEGACY_BOARD_EXT);
+    filter.set_name(Some(&format!(".{BOARD_EXT}, .{LEGACY_BOARD_EXT}")));
 
     let filter_list = gio::ListStore::new::<FileFilter>();
     filter_list.append(&filter);
