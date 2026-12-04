@@ -98,27 +98,24 @@
   margin-right: 8px;
   border-radius: 20px;
 }
-.ola-dock button.ola-tool, .ola-dock menubutton.ola-tool > button {
-  min-width: 49px;
-  min-height: 58px;
-  padding: 0 7px;
-  border-radius: 13px;
-  font-size: 14px;
-  font-weight: 650;
+.ola-dock button.ola-tool, .ola-dock button.ola-ink-button {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0;
+  border-radius: 11px;
 }
 .ola-dock button.ola-tool:checked:not(.ola-fitting), .ola-dock button.ola-fit.suggested-action, .ola-dock button.ola-tool-current {
   color: white;
   background: @ola-teal;
 }
-.ola-dock button.ola-fit { min-width: 106px; background: #e7f3e9; color: @ola-teal; }
+.ola-dock button.ola-fit { background: #e7f3e9; color: @ola-teal; }
 .ola-dock button.ola-fit:hover { background: #dceee3; }
 .ola-dock button.ola-fit.suggested-action:hover { background: @ola-teal; }
 .ola-dock separator {
-  margin: 13px 4px;
+  margin: 9px 4px;
   min-width: 1px;
   background: @ola-line;
 }
-.ola-dock .ola-ink-button > button { min-width: 44px; padding: 0; margin: 4px 0; border-radius: 10px; }
 .ola-dock button:disabled, .ola-board-control button:disabled { color: #a7b2a8; }
 .ola-board-control {
   margin-bottom: 16px;
@@ -137,7 +134,7 @@
 .ola-board-value { min-width: 45px; font-size: 14px; font-weight: 700; }
 
 .ola-candidates {
-  margin-bottom: 96px;
+  margin-bottom: 86px;
   padding: 5px 8px;
   border-radius: 14px;
 }
@@ -384,23 +381,11 @@
 .ola-header.compact .ola-header-actions > button.ola-icon-button { min-width: 36px; }
 .ola-header.compact .ola-library-count { min-width: 16px; min-height: 16px; }
 .ola-dock.compact { margin: 0 4px 8px; padding: 4px; border-radius: 14px; }
-.ola-dock.compact button.ola-tool, .ola-dock.compact menubutton.ola-tool > button {
-  min-width: 34px;
-  min-height: 54px;
-  padding: 0 4px;
-  font-size: 13px;
+.ola-dock.compact button.ola-tool, .ola-dock.compact button.ola-ink-button {
+  min-width: 42px;
+  min-height: 42px;
 }
-.ola-dock.compact button.ola-fit { min-width: 84px; }
-.ola-dock.compact .ola-ink-button > button { min-width: 35px; }
 .ola-dock.compact separator { margin-left: 0; margin-right: 0; }
-
-.ola-dock button.ola-ink-button {
-  min-width: 43px;
-  padding: 0 1px;
-  margin: 4px 0;
-  border-radius: 10px;
-}
-.ola-dock.compact button.ola-ink-button { min-width: 34px; }
 .ola-mini-pop .ola-tool-tile, .ola-mini-pop .ola-menu-key,
 .ola-mini-pop .ola-menu-link, .ola-mini-pop .ola-menu-back {
   color: #18372c;

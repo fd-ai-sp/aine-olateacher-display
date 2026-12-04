@@ -215,13 +215,8 @@ fn label(text: &str, css_class: &str) -> gtk::Label {
     label
 }
 
-fn labeled_icon(name: &str, title: &str, vertical: bool) -> gtk::Box {
-    let orientation = if vertical {
-        gtk::Orientation::Vertical
-    } else {
-        gtk::Orientation::Horizontal
-    };
-    let content = gtk::Box::new(orientation, if vertical { 3 } else { 8 });
+fn labeled_icon(name: &str, title: &str) -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_halign(gtk::Align::Center);
     content.append(&icon(name, 23));
     content.append(&gtk::Label::new(Some(title)));
@@ -682,7 +677,7 @@ fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::
 
     let drive = gtk::Button::new();
     drive.add_css_class("ola-library");
-    let drive_content = labeled_icon("folder", "资料库", false);
+    let drive_content = labeled_icon("folder", "资料库");
     let count = label("0", "ola-library-count");
     count.set_valign(gtk::Align::Center);
     drive_content.append(&count);
@@ -700,7 +695,7 @@ fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::
 
     let catalog = gtk::Button::new();
     catalog.add_css_class("ola-catalog-button");
-    catalog.set_child(Some(&labeled_icon("components", "组件库", false)));
+    catalog.set_child(Some(&labeled_icon("components", "组件库")));
     catalog.connect_clicked(glib::clone!(
         #[weak]
         window,
@@ -820,9 +815,11 @@ fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
 
 fn decorate_tool(button: &impl IsA<gtk::Button>, symbol: &'static str, title: &str) {
     let button = button.as_ref();
-    let content = labeled_icon(symbol, title, true);
-    let art = content.first_child().and_downcast::<gtk::Image>().unwrap();
-    button.set_child(Some(&content));
+    let art = gtk::Image::new();
+    art.set_pixel_size(23);
+    art.set_halign(gtk::Align::Center);
+    art.set_valign(gtk::Align::Center);
+    button.set_child(Some(&art));
     let refresh_icon = move |button: &gtk::Button, art: &gtk::Image| {
         let state = button.state_flags();
         let color = if state.contains(gtk::StateFlags::INSENSITIVE) {
@@ -852,6 +849,7 @@ fn decorate_tool(button: &impl IsA<gtk::Button>, symbol: &'static str, title: &s
     ));
     button.add_css_class("ola-tool");
     button.set_tooltip_text(Some(title));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
     button.set_hexpand(false);
 }
 

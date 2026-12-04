@@ -123,6 +123,22 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     let ink = named(&window, "ola-ink-trigger");
     let more = named(&window, "ola-more-trigger");
 
+    for (button, title) in [
+        (select.clone().upcast::<gtk::Button>(), "选择"),
+        (brush.clone().upcast(), "画笔"),
+        (eraser.clone().upcast(), "橡皮"),
+        (picker.geometry_button(), "框选转几何图"),
+        (more.clone(), "更多"),
+        (picker.undo_button(), "撤销"),
+        (picker.redo_button(), "重做"),
+        (named(&window, "ola-exit-trigger"), "退出白板"),
+    ] {
+        assert!(button.child().unwrap().is::<gtk::Image>());
+        assert_eq!(button.tooltip_text().as_deref(), Some(title));
+    }
+    assert!(ink.child().unwrap().is::<gtk::DrawingArea>());
+    capture_preview(&window, "native-classroom-icon-dock.png");
+
     for button in [
         select.upcast_ref::<gtk::Button>(),
         brush.upcast_ref(),

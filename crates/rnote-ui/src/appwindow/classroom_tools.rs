@@ -1530,6 +1530,7 @@ pub(super) fn ink_button(window: &RnAppWindow) -> gtk::Button {
     control.set_widget_name("ola-ink-trigger");
     control.add_css_class("ola-ink-button");
     control.set_tooltip_text(Some("笔色"));
+    control.update_property(&[gtk::accessible::Property::Label("笔色")]);
     let tap = colors.downgrade();
     let dot = swatch(
         move || {
