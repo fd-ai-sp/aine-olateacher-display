@@ -15,60 +15,29 @@
   background-size: 22px 22px;
 }
 .ola-editor headerbar.ola-header {
-  min-height: 71px;
-  padding: 0 24px;
+  min-height: 46px;
+  padding: 0 18px;
   background: @ola-chrome;
   color: @ola-ink;
   box-shadow: none;
   border-bottom: 1px solid #d6ddcf;
 }
-.ola-brand-name { font-size: 22px; font-weight: 750; }
-.ola-document {
-  padding-left: 9px;
-  border-left: 1px solid @ola-line;
-}
-.ola-document > button {
-  color: @ola-muted;
-  min-height: 44px;
-  padding: 0 10px;
-  font-size: 15px;
-  font-weight: 400;
-}
-.ola-header button, .ola-dock button, .ola-board-control button,
+.ola-brand-name { font-size: 15px; font-weight: 750; }
+.ola-dock button, .ola-board-control button,
 .ola-candidates button, .ola-drawer button, .ola-mini-pop button {
   background: transparent;
   box-shadow: none;
   border: 1px solid transparent;
   color: inherit;
 }
-.ola-header button:hover, .ola-dock button:hover, .ola-board-control button:hover,
+.ola-dock button:hover, .ola-board-control button:hover,
 .ola-candidates button:hover, .ola-drawer button:hover, .ola-mini-pop button:hover {
   background-color: #edf3ec;
 }
-.ola-header button:focus-visible, .ola-dock button:focus-visible, .ola-drawer button:focus-visible {
+.ola-dock button:focus-visible, .ola-drawer button:focus-visible,
+button.ola-toolbox-handle:focus-visible, .ola-toolbox-panel button:focus-visible {
   outline: 2px solid #d19326;
   outline-offset: -2px;
-}
-.ola-header-actions > button {
-  min-height: 46px;
-  padding: 0 12px;
-  border-radius: 12px;
-  font-size: 15px;
-  font-weight: 650;
-}
-.ola-header-actions .ola-network { color: #426b58; font-weight: 500; }
-.ola-lamp {
-  min-width: 8px;
-  min-height: 8px;
-  border: 4px solid #e8eee7;
-  background: #a6b8ad;
-  border-radius: 15px;
-}
-.ola-network.connected .ola-lamp { background: #298256; border-color: #e3f1e4; }
-.ola-header-actions .ola-library {
-  background: #eef5ec;
-  border-color: #c3d8c6;
-  color: #215b41;
 }
 .ola-library-count {
   min-width: 22px;
@@ -78,13 +47,69 @@
   font-size: 12px;
   font-weight: 700;
 }
-.ola-header-actions .ola-catalog-button { border-color: #cedbd2; color: #295946; }
-.ola-header-actions button.selected, .ola-header-actions button.selected:hover {
-  background: #145e49;
-  border-color: #145e49;
+button.ola-toolbox-handle {
+  min-width: 62px;
+  min-height: 74px;
+  padding: 0;
+  border: 1px solid #126650;
+  border-radius: 16px;
+  background: @ola-teal;
   color: white;
+  font-size: 14px;
+  font-weight: 750;
+  box-shadow: 0 5px 15px rgba(9, 46, 34, 0.22);
 }
-.ola-header-actions .ola-icon-button { min-width: 46px; padding: 0; }
+button.ola-toolbox-handle:hover, button.ola-toolbox-handle:active { background: #0c5644; }
+.ola-large-screen button.ola-toolbox-handle { min-width: 70px; min-height: 86px; }
+.ola-toolbox-panel {
+  background: @ola-chrome;
+  border: 1px solid #c5d4c8;
+  border-radius: 20px;
+  box-shadow: 0 9px 26px rgba(45, 72, 53, 0.15);
+}
+.ola-toolbox-card { padding: 13px; }
+.ola-toolbox-title { font-size: 18px; font-weight: 750; }
+.ola-toolbox-section {
+  padding-top: 8px;
+  border-top: 1px solid #e1e8dd;
+  color: @ola-muted;
+  font-size: 13px;
+  font-weight: 650;
+}
+.ola-toolbox-panel button {
+  color: @ola-ink;
+  background: @ola-chrome;
+  border: 1px solid @ola-line;
+  border-radius: 10px;
+  box-shadow: none;
+  font-size: 15px;
+  font-weight: 650;
+}
+.ola-toolbox-panel button:hover { background: #eaf3ea; }
+.ola-toolbox-panel button.ola-toolbox-close {
+  min-width: 42px;
+  min-height: 42px;
+  padding: 0;
+  border-color: transparent;
+}
+.ola-toolbox-shortcuts button { min-height: 54px; padding: 0 9px; background: #f5f8f2; }
+.ola-toolbox-files button, .ola-toolbox-sizes button { min-height: 46px; padding: 0 5px; }
+.ola-toolbox-panel button.ola-primary {
+  color: white;
+  background: @ola-teal;
+  border-color: @ola-teal;
+}
+.ola-toolbox-panel button.ola-primary:hover { background: #0c5644; }
+.ola-toolbox-shortcuts button.selected, .ola-toolbox-sizes button:checked {
+  color: #145e49;
+  background: #e3f2e9;
+  border-color: #a9cdb7;
+}
+.ola-toolbox-status { font-size: 12px; font-weight: 400; color: @ola-muted; }
+.ola-network.connected .ola-toolbox-status { color: @ola-teal; }
+.ola-large-screen .ola-toolbox-panel button { font-size: 16px; }
+.ola-large-screen .ola-toolbox-shortcuts button { min-height: 62px; }
+.ola-large-screen .ola-toolbox-files button, .ola-large-screen .ola-toolbox-sizes button { min-height: 54px; }
 
 .ola-dock, .ola-board-control, .ola-candidates {
   background: @ola-chrome;
@@ -99,11 +124,13 @@
   border-radius: 20px;
 }
 .ola-dock button.ola-tool, .ola-dock button.ola-ink-button {
-  min-width: 48px;
-  min-height: 48px;
+  min-width: 54px;
+  min-height: 54px;
   padding: 0;
   border-radius: 11px;
 }
+.ola-large-screen .ola-dock:not(.compact) button.ola-tool,
+.ola-large-screen .ola-dock:not(.compact) button.ola-ink-button { min-width: 62px; min-height: 62px; }
 .ola-dock button.ola-tool:checked:not(.ola-fitting), .ola-dock button.ola-fit.suggested-action, .ola-dock button.ola-tool-current {
   color: white;
   background: @ola-teal;
@@ -112,7 +139,7 @@
 .ola-dock button.ola-fit:hover { background: #dceee3; }
 .ola-dock button.ola-fit.suggested-action:hover { background: @ola-teal; }
 .ola-dock separator {
-  margin: 9px 4px;
+  margin: 9px 0;
   min-width: 1px;
   background: @ola-line;
 }
@@ -127,20 +154,23 @@
 .ola-zoom { margin-right: 18px; }
 .ola-board-control button {
   min-width: 42px;
-  min-height: 48px;
+  min-height: 46px;
   padding: 0 2px;
   border-radius: 11px;
 }
+.ola-large-screen .ola-board-control button { min-width: 48px; min-height: 52px; }
 .ola-board-value { min-width: 45px; font-size: 14px; font-weight: 700; }
 
 /* Keep native notifications above the floating tool dock. */
 .ola-editor .ola-workspace toastoverlay > toast { margin-bottom: 96px; }
+.ola-editor .ola-workspace.ola-large-screen toastoverlay > toast { margin-bottom: 108px; }
 
 .ola-candidates {
   margin-bottom: 86px;
   padding: 5px 8px;
   border-radius: 14px;
 }
+.ola-large-screen .ola-candidates { margin-bottom: 100px; }
 .ola-candidates > label { margin: 0 6px; }
 .ola-candidate-sheet { padding: 7px 8px; }
 .ola-candidate-sheet > label { color: #3d5143; font-size: 14px; font-weight: 650; }
@@ -154,7 +184,7 @@
 .ola-candidates button.ola-choice-primary { color: white; background: @ola-teal; }
 .ola-candidates button.ola-choice-primary:hover { background: #104b3d; }
 .ola-placement-name { color: @ola-teal; font-weight: 750; }
-.ola-popup-card, .ola-document popover contents {
+.ola-popup-card {
   background: @ola-chrome;
   color: @ola-ink;
   border: 1px solid #cfd9cc;
@@ -163,24 +193,6 @@
   box-shadow: 0 5px 17px rgba(39, 65, 50, 0.13);
   margin: 0;
 }
-.ola-document popover arrow { background: @ola-chrome; border-color: #cfd9cc; }
-.ola-document popover.ola-document-popover contents { padding: 0; border-radius: 17px; }
-.ola-document-menu { min-width: 236px; padding: 12px; }
-.ola-document-heading { font-size: 17px; font-weight: 750; }
-.ola-document-menu button.ola-document-action {
-  min-height: 38px;
-  padding: 0 10px;
-  border: 1px solid #cfddd3;
-  border-radius: 9px;
-  color: @ola-teal;
-  font-weight: 650;
-}
-.ola-document-menu button.ola-document-action.ola-primary {
-  border-color: @ola-teal;
-  background: @ola-teal;
-  color: white;
-}
-.ola-document-menu button.ola-document-action.ola-primary:hover { background: #104b3d; }
 .ola-mini-pop .ola-tool-tile {
   min-width: 62px;
   min-height: 57px;
@@ -421,13 +433,6 @@
 .ola-account-card { margin-top: 8px; border-radius: 12px; padding: 17px; background: #ebf4ed; }
 .ola-account-name { font-size: 24px; font-weight: 750; }
 
-.ola-editor headerbar.ola-header.compact { min-height: 58px; padding: 0 8px; }
-.ola-header.compact .ola-brand-name { font-size: 16px; }
-.ola-header.compact .ola-document { padding-left: 2px; }
-.ola-header.compact .ola-document > button { padding: 0 4px; font-size: 13px; }
-.ola-header.compact .ola-header-actions > button { padding: 0 5px; }
-.ola-header.compact .ola-header-actions > button.ola-icon-button { min-width: 36px; }
-.ola-header.compact .ola-library-count { min-width: 16px; min-height: 16px; }
 .ola-dock.compact { margin: 0 4px 8px; padding: 4px; border-radius: 14px; }
 .ola-dock.compact button.ola-tool, .ola-dock.compact button.ola-ink-button {
   min-width: 42px;

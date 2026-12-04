@@ -13,6 +13,14 @@
       <default>false</default>
       <summary>Default window maximized behaviour</summary>
     </key>
+    <key name="classroom-toolbox-position" type="(bd)">
+      <default>(false, 0.94)</default>
+      <summary>Toolbox docked on the left and its fractional vertical position</summary>
+    </key>
+    <key name="classroom-large-controls" type="b">
+      <default>false</default>
+      <summary>Use the 56-inch whiteboard controls</summary>
+    </key>
     <key name="sidebar-show" type="b">
       <default>false</default>
       <summary>Whether the sidebar is shown or not</summary>

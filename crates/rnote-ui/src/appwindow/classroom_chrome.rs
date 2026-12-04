@@ -1,5 +1,6 @@
 use super::{
-    classroom, classroom_cloud, classroom_login,
+    classroom,
+    classroom_toolbox::Toolbox,
     classroom_tools::{DockMenus, Page},
 };
 use crate::{RnAppWindow, RnCanvas};
@@ -142,10 +143,7 @@ pub(super) struct Chrome {
     drawer: gtk::Box,
     open_drawer: Cell<Option<Drawer>>,
     previous_view: RefCell<Option<BoardView>>,
-    catalog_button: gtk::Button,
-    drive_button: gtk::Button,
-    connection_button: gtk::Button,
-    count: gtk::Label,
+    toolbox: Rc<Toolbox>,
     candidates: gtk::Box,
     placement: PlacementGhost,
     selection_cursor: Option<gdk::Cursor>,
@@ -168,7 +166,7 @@ pub(super) fn icon(name: &str, size: i32) -> gtk::Image {
 
 /// The classroom icons are line drawings. Load the SVGs directly so the GTK
 /// symbolic icon loader does not fill the open paths used by the design.
-fn set_icon(image: &gtk::Image, name: &str, size: i32, color: &str) {
+pub(super) fn set_icon(image: &gtk::Image, name: &str, size: i32, color: &str) {
     let resource =
         format!("/com/github/flxzt/rnote/icons/scalable/actions/ola-{name}-symbolic.svg");
     let result = (|| -> anyhow::Result<_> {
@@ -207,7 +205,7 @@ fn memory_texture(pixbuf: &gdk_pixbuf::Pixbuf) -> gdk::MemoryTexture {
     )
 }
 
-fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
+pub(super) fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_child(Some(&icon(name, size)));
     button.set_tooltip_text(Some(label));
@@ -266,13 +264,13 @@ fn selection_cursor() -> Option<gdk::Cursor> {
     )
 }
 
-fn label(text: &str, css_class: &str) -> gtk::Label {
+pub(super) fn label(text: &str, css_class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class(css_class);
     label
 }
 
-fn labeled_icon(name: &str, title: &str) -> gtk::Box {
+pub(super) fn labeled_icon(name: &str, title: &str) -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.set_halign(gtk::Align::Center);
     content.append(&icon(name, 23));
@@ -305,8 +303,8 @@ impl Chrome {
             gtk::Align::Fill,
         );
 
-        let (connection_button, drive_button, catalog_button, count) = header(window);
-        let (dock, menus) = tools(window);
+        setup_header(window);
+        let (dock, menus) = tools(window, &overlay);
         place(&overlay, &dock, gtk::Align::Center, gtk::Align::End);
         overlay.set_measure_overlay(&dock, true);
 
@@ -363,16 +361,17 @@ impl Chrome {
         drawer.set_visible(false);
         place(&overlay, &drawer, gtk::Align::End, gtk::Align::Fill);
         place(&overlay, &candidates, gtk::Align::Center, gtk::Align::End);
+        let toolbox = Toolbox::mount(window, &dock, &navigation);
         menus.mount(&overlay);
 
         let compact =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1020sp").unwrap());
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1180sp").unwrap());
         compact.add_setter(&zoom, "visible", Some(&false.to_value()));
         compact.add_setter(&window.split_view(), "collapsed", Some(&true.to_value()));
-        compact.add_setter(&navigation, "margin-bottom", Some(&94_i32.to_value()));
+        compact.add_setter(&navigation, "margin-bottom", Some(&108_i32.to_value()));
         AdwApplicationWindowExt::add_breakpoint(window, compact);
         let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 750sp").unwrap());
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 850sp").unwrap());
         narrow.add_setter(&zoom, "visible", Some(&false.to_value()));
         narrow.add_setter(&window.split_view(), "collapsed", Some(&true.to_value()));
         narrow.add_setter(&navigation, "margin-bottom", Some(&84_i32.to_value()));
@@ -381,11 +380,7 @@ impl Chrome {
             "css-classes",
             Some(&["ola-dock", "compact"].to_value()),
         );
-        narrow.add_setter(
-            &window.main_header().headerbar(),
-            "css-classes",
-            Some(&["ola-header", "compact"].to_value()),
-        );
+        narrow.add_setter(&dock, "spacing", Some(&4_i32.to_value()));
         AdwApplicationWindowExt::add_breakpoint(window, narrow);
 
         Self {
@@ -394,10 +389,7 @@ impl Chrome {
             drawer,
             open_drawer: Cell::new(None),
             previous_view: RefCell::new(None),
-            catalog_button,
-            drive_button,
-            connection_button,
-            count,
+            toolbox,
             candidates,
             placement,
             selection_cursor: selection_cursor(),
@@ -428,16 +420,11 @@ impl Chrome {
     }
 
     pub(super) fn update_drive_badge(&self, count: usize) {
-        self.count.set_text(&count.to_string());
+        self.toolbox.set_drive_count(count);
     }
 
     pub(super) fn set_connected(&self, connected: bool) {
-        if connected {
-            self.connection_button.add_css_class("connected");
-        } else {
-            self.connection_button.remove_css_class("connected");
-            self.update_drive_badge(0);
-        }
+        self.toolbox.set_connected(connected);
     }
 
     /// A drawer owns one view. Removing the view also cancels its UI event loop.
@@ -447,8 +434,7 @@ impl Chrome {
         self.drawer.set_width_request(width);
         self.drawer.append(body);
         self.drawer.set_visible(true);
-        self.drawer_button(kind).add_css_class("selected");
-        self.tint_drawer_icon(kind, "#ffffff");
+        self.toolbox.set_drawer(kind, width + 14);
         if window.width() >= 980 {
             let margin = width + 24;
             self.canvas_container.set_margin_end(margin);
@@ -460,10 +446,9 @@ impl Chrome {
 
     pub(super) fn close(&self) {
         if let Some(kind) = self.open_drawer.take() {
-            self.drawer_button(kind).remove_css_class("selected");
-            self.tint_drawer_icon(kind, "#20342d");
             clear(&self.drawer);
             self.drawer.set_visible(false);
+            self.toolbox.set_drawer(kind, 0);
             self.canvas_container.set_margin_end(0);
             if let Some(previous) = self.previous_view.take()
                 && let Some(canvas) = previous.canvas.upgrade()
@@ -503,34 +488,12 @@ impl Chrome {
         canvas.emit_handle_widget_flags(flags);
     }
 
-    fn tint_drawer_icon(&self, kind: Drawer, color: &str) {
-        let name = match kind {
-            Drawer::Catalog => "components",
-            Drawer::Drive => "folder",
-        };
-        if let Some(image) = self
-            .drawer_button(kind)
-            .child()
-            .and_then(|content| content.first_child())
-            .and_downcast::<gtk::Image>()
-        {
-            set_icon(&image, name, 23, color);
-        }
-    }
-
     pub(super) fn close_kind(&self, kind: Drawer) -> bool {
         if self.open_drawer.get() == Some(kind) {
             self.close();
             true
         } else {
             false
-        }
-    }
-
-    fn drawer_button(&self, kind: Drawer) -> &gtk::Button {
-        match kind {
-            Drawer::Catalog => &self.catalog_button,
-            Drawer::Drive => &self.drive_button,
         }
     }
 
@@ -704,206 +667,92 @@ pub(super) fn clear(container: &gtk::Box) {
     }
 }
 
-fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::Label) {
+fn setup_header(window: &RnAppWindow) {
     let main_header = window.main_header();
     let header = main_header.headerbar();
     main_header.hide_native_quick_actions();
     header.add_css_class("ola-header");
     header.set_show_start_title_buttons(false);
     header.set_show_end_title_buttons(false);
-    // The empty title widget keeps the middle of the native header available for dragging.
+    // The open header area is the native Windows drag region.
     header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
 
-    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     brand.add_css_class("ola-brand");
-    brand.set_limit_events(true);
     let mark = gtk::Image::from_resource("/com/github/flxzt/rnote/icons/scalable/apps/rnote.svg");
-    mark.set_pixel_size(39);
+    mark.set_pixel_size(27);
     brand.append(&mark);
     brand.append(&label("欧拉白板", "ola-brand-name"));
-    brand.append(&document_menu(window));
     header.pack_start(&brand);
-
-    let right = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    right.add_css_class("ola-header-actions");
-    right.set_limit_events(true);
-    let connection = gtk::Button::new();
-    connection.add_css_class("ola-network");
-    let state = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-    let lamp = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    lamp.add_css_class("ola-lamp");
-    lamp.set_valign(gtk::Align::Center);
-    state.append(&lamp);
-    state.append(&gtk::Label::new(Some("课堂连接")));
-    connection.set_child(Some(&state));
-    connection.connect_clicked(glib::clone!(
-        #[weak]
-        window,
-        move |_| classroom_login::show_connection(&window)
-    ));
-    right.append(&connection);
-
-    let drive = gtk::Button::new();
-    drive.add_css_class("ola-library");
-    let drive_content = labeled_icon("folder", "资料库");
-    let count = label("0", "ola-library-count");
-    count.set_valign(gtk::Align::Center);
-    drive_content.append(&count);
-    drive.set_child(Some(&drive_content));
-    drive.connect_clicked(glib::clone!(
-        #[weak]
-        window,
-        move |_| if !classroom::chrome(&window)
-            .is_some_and(|chrome| chrome.close_kind(Drawer::Drive))
-        {
-            classroom_cloud::show_drive(&window);
-        }
-    ));
-    right.append(&drive);
-
-    let catalog = gtk::Button::new();
-    catalog.add_css_class("ola-catalog-button");
-    catalog.set_child(Some(&labeled_icon("components", "组件库")));
-    catalog.connect_clicked(glib::clone!(
-        #[weak]
-        window,
-        move |_| classroom::show_catalog(&window)
-    ));
-    right.append(&catalog);
-    header.pack_end(&right);
-
-    (connection, drive, catalog, count)
 }
 
-fn fullscreen_button(window: &RnAppWindow) -> gtk::Button {
-    let fullscreen = icon_button("fullscreen", "进入全屏", 23);
+fn dock_icon_size(overlay: &gtk::Overlay) -> i32 {
+    if overlay.has_css_class("ola-large-screen") {
+        30
+    } else {
+        26
+    }
+}
+
+fn fullscreen_button(window: &RnAppWindow, overlay: &gtk::Overlay) -> gtk::Button {
+    let fullscreen = gtk::Button::new();
+    let art = gtk::Image::new();
+    fullscreen.set_child(Some(&art));
     fullscreen.add_css_class("ola-tool");
     fullscreen.set_action_name(Some("win.fullscreen"));
-    fullscreen.update_property(&[gtk::accessible::Property::Label("进入全屏")]);
-    window.connect_fullscreened_notify(glib::clone!(
-        #[weak]
-        fullscreen,
-        move |window| {
-            tracing::info!(
-                fullscreen = window.is_fullscreen(),
-                "Whiteboard window mode changed"
-            );
+    let update =
+        |window: &RnAppWindow, overlay: &gtk::Overlay, button: &gtk::Button, art: &gtk::Image| {
             let (symbol, hint) = if window.is_fullscreen() {
                 ("restore", "退出全屏")
             } else {
                 ("fullscreen", "进入全屏")
             };
-            fullscreen.set_child(Some(&icon(symbol, 23)));
-            fullscreen.set_tooltip_text(Some(hint));
-            fullscreen.update_property(&[gtk::accessible::Property::Label(hint)]);
+            let size = dock_icon_size(overlay);
+            art.set_pixel_size(size);
+            set_icon(art, symbol, size, "#20342d");
+            button.set_tooltip_text(Some(hint));
+            button.update_property(&[gtk::accessible::Property::Label(hint)]);
+        };
+    update(window, overlay, &fullscreen, &art);
+    overlay.connect_css_classes_notify(glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        fullscreen,
+        #[weak]
+        art,
+        move |overlay| update(&window, overlay, &fullscreen, &art)
+    ));
+    window.connect_fullscreened_notify(glib::clone!(
+        #[weak]
+        fullscreen,
+        #[weak]
+        art,
+        #[weak]
+        overlay,
+        move |window| {
+            tracing::info!(
+                fullscreen = window.is_fullscreen(),
+                "Whiteboard window mode changed"
+            );
+            update(window, &overlay, &fullscreen, &art);
         }
     ));
     fullscreen
 }
 
-fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::new();
-    menu.set_tooltip_text(Some("板书文件"));
-    menu.add_css_class("ola-document");
-    let entry = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let name = gtk::Label::new(Some("随堂板书"));
-    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    name.set_max_width_chars(24);
-    entry.append(&name);
-    entry.append(&icon("menu", 15));
-    menu.set_child(Some(&entry));
-
-    window
-        .main_header()
-        .main_title()
-        .bind_property("title", &name, "label")
-        .transform_to(|_, text: String| {
-            let title = text.strip_prefix("欧拉白板 · ").unwrap_or(&text);
-            Some(
-                if title == "New Document" {
-                    "随堂板书"
-                } else {
-                    title
-                }
-                .to_owned(),
-            )
-        })
-        .sync_create()
-        .build();
-
-    let cloud_save = gio::SimpleAction::new("ola-save-to-cloud", None);
-    cloud_save.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        move |_, _| classroom_cloud::show_board_save(&window)
-    ));
-    window.add_action(&cloud_save);
-
-    let popup = gtk::Popover::new();
-    popup.add_css_class("ola-document-popover");
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 9);
-    card.add_css_class("ola-document-menu");
-    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let title = label("板书文件", "ola-document-heading");
-    title.set_hexpand(true);
-    title.set_xalign(0.);
-    heading.append(&title);
-    let close = icon_button("x", "关闭板书菜单", 16);
-    close.connect_clicked(glib::clone!(
-        #[weak]
-        popup,
-        move |_| popup.popdown()
-    ));
-    heading.append(&close);
-    card.append(&heading);
-
-    let actions = gtk::Grid::builder()
-        .column_homogeneous(true)
-        .column_spacing(6)
-        .row_spacing(6)
-        .build();
-    for (index, (text, action)) in [
-        ("保存板书", "win.save-doc"),
-        ("另存到云盘", "win.ola-save-to-cloud"),
-        ("新建板书", "win.new-doc"),
-        ("打开板书…", "win.open-doc"),
-        ("另存为…", "win.save-doc-as"),
-        ("按宽度适应", "win.zoom-fit-width"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let button = gtk::Button::with_label(text);
-        button.add_css_class("ola-document-action");
-        if index == 0 {
-            button.add_css_class("ola-primary");
-        }
-        button.connect_clicked(glib::clone!(
-            #[weak]
-            popup,
-            #[weak]
-            window,
-            move |_| {
-                popup.popdown();
-                let _ = gtk::prelude::WidgetExt::activate_action(&window, action, None);
-            }
-        ));
-        actions.attach(&button, index as i32 % 2, index as i32 / 2, 1, 1);
-    }
-    card.append(&actions);
-    popup.set_child(Some(&card));
-    menu.set_popover(Some(&popup));
-    menu
-}
-
-fn decorate_tool(button: &impl IsA<gtk::Button>, symbol: &'static str, title: &str) {
+fn decorate_tool(
+    overlay: &gtk::Overlay,
+    button: &impl IsA<gtk::Button>,
+    symbol: &'static str,
+    title: &str,
+) {
     let button = button.as_ref();
     let art = gtk::Image::new();
-    art.set_pixel_size(23);
     art.set_halign(gtk::Align::Center);
     art.set_valign(gtk::Align::Center);
     button.set_child(Some(&art));
-    let refresh_icon = move |button: &gtk::Button, art: &gtk::Image| {
+    let refresh_icon = move |overlay: &gtk::Overlay, button: &gtk::Button, art: &gtk::Image| {
         let state = button.state_flags();
         let color = if state.contains(gtk::StateFlags::INSENSITIVE) {
             "#a7b2a8"
@@ -917,18 +766,31 @@ fn decorate_tool(button: &impl IsA<gtk::Button>, symbol: &'static str, title: &s
         } else {
             "#20342d"
         };
-        set_icon(art, symbol, 23, color);
+        let size = dock_icon_size(overlay);
+        art.set_pixel_size(size);
+        set_icon(art, symbol, size, color);
     };
-    refresh_icon(button, &art);
+    refresh_icon(overlay, button, &art);
+    overlay.connect_css_classes_notify(glib::clone!(
+        #[weak]
+        button,
+        #[weak]
+        art,
+        move |overlay| refresh_icon(overlay, &button, &art)
+    ));
     button.connect_state_flags_changed(glib::clone!(
         #[weak]
         art,
-        move |button, _| refresh_icon(button, &art)
+        #[weak]
+        overlay,
+        move |button, _| refresh_icon(&overlay, button, &art)
     ));
     button.connect_css_classes_notify(glib::clone!(
         #[weak]
         art,
-        move |button| refresh_icon(button, &art)
+        #[weak]
+        overlay,
+        move |button| refresh_icon(&overlay, button, &art)
     ));
     button.add_css_class("ola-tool");
     button.set_tooltip_text(Some(title));
@@ -946,23 +808,23 @@ fn detach(widget: &impl IsA<gtk::Widget>) {
     }
 }
 
-fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
+fn tools(window: &RnAppWindow, overlay: &gtk::Overlay) -> (gtk::Box, Rc<DockMenus>) {
     let overlays = window.overlays();
     let picker = overlays.penpicker();
     let group = picker.toolbox();
     detach(&group);
     group.set_size_request(-1, -1);
     group.set_homogeneous(false);
-    group.set_spacing(2);
+    group.set_spacing(8);
 
     let selection = picker.selector_toggle();
     let brush = picker.brush_toggle();
     let eraser = picker.eraser_toggle();
     let fit = picker.geometry_button();
-    decorate_tool(&selection, "cursor", "选择");
-    decorate_tool(&brush, "pen", "画笔");
-    decorate_tool(&eraser, "eraser", "橡皮");
-    decorate_tool(&fit, "shape", "框选转几何图");
+    decorate_tool(overlay, &selection, "cursor", "选择");
+    decorate_tool(overlay, &brush, "pen", "画笔");
+    decorate_tool(overlay, &eraser, "eraser", "橡皮");
+    decorate_tool(overlay, &fit, "shape", "框选转几何图");
     group.reorder_child_after(&selection, None::<&gtk::Widget>);
     group.reorder_child_after(&brush, Some(&selection));
     let menus = DockMenus::new(window);
@@ -998,7 +860,7 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
         secondary.set_visible(false);
     }
     let more = gtk::Button::new();
-    decorate_tool(&more, "more", "更多");
+    decorate_tool(overlay, &more, "more", "更多");
     more.set_widget_name("ola-more-trigger");
     menus.bind(&more, Page::More);
     window.connect_notify_local(
@@ -1019,7 +881,7 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
         ),
     );
 
-    let dock = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let dock = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     dock.add_css_class("ola-dock");
     dock.append(&group);
     dock.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -1032,15 +894,14 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
         (picker.redo_button(), "redo", "重做"),
     ] {
         detach(&button);
-        decorate_tool(&button, name, title);
+        decorate_tool(overlay, &button, name, title);
         dock.append(&button);
     }
     dock.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    dock.append(&fullscreen_button(window));
-    let exit = icon_button("exit", "退出白板", 23);
+    dock.append(&fullscreen_button(window, overlay));
+    let exit = gtk::Button::new();
+    decorate_tool(overlay, &exit, "exit", "退出白板");
     exit.set_widget_name("ola-exit-trigger");
-    exit.add_css_class("ola-tool");
-    exit.update_property(&[gtk::accessible::Property::Label("退出白板")]);
     exit.set_action_name(Some("app.quit"));
     dock.append(&exit);
     picker.set_visible(false);
