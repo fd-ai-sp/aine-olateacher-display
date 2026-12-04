@@ -14,6 +14,7 @@ pub(crate) mod canvaswrapper;
 pub(crate) mod colorpicker;
 pub(crate) mod config;
 pub(crate) mod contextmenu;
+mod diagnostics;
 pub(crate) mod dialogs;
 pub(crate) mod env;
 pub(crate) mod filetype;
@@ -32,6 +33,10 @@ pub(crate) mod strokewidthpicker;
 pub(crate) mod unitentry;
 pub(crate) mod utils;
 pub(crate) mod workspacebrowser;
+
+#[cfg(test)]
+#[path = "../../../tests/classroom/native_diagnostics.rs"]
+mod native_diagnostics;
 
 // Re-exports
 pub(crate) use app::RnApp;
@@ -63,40 +68,35 @@ extern crate parry2d_f64 as p2d;
 // Imports
 use anyhow::Context;
 use gtk4::{gio, glib, prelude::*};
-use tracing::debug;
+use tracing::{error, info};
 
 fn main() -> glib::ExitCode {
-    if let Err(e) = setup_tracing() {
+    if let Err(e) = diagnostics::init() {
         eprintln!("failed to setup tracing, Err: {e:?}");
     }
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        "Whiteboard starting"
+    );
     if let Err(e) = env::setup_env() {
-        eprintln!("failed to setup env, Err: {e:?}");
+        error!(error = ?e, "Failed to set up the whiteboard environment");
     }
     if let Err(e) = setup_i18n() {
-        eprintln!("failed to setup i18n, Err: {e:?}");
+        error!(error = ?e, "Failed to set up whiteboard translations");
     }
     if let Err(e) = setup_gresources() {
-        eprintln!("failed to setup gresources, Err: {e:?}");
+        error!(error = ?e, "Failed to register whiteboard resources");
     }
 
+    info!("Whiteboard runtime resources ready");
     let app = RnApp::new();
+    info!("Starting the whiteboard window event loop");
     let status = app.run();
     #[cfg(windows)]
     appwindow::finish_classroom();
+    info!(code = status.get(), "Whiteboard exited");
     status
-}
-
-fn setup_tracing() -> anyhow::Result<()> {
-    let timer = tracing_subscriber::fmt::time::Uptime::default();
-
-    tracing_subscriber::fmt()
-        .compact()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_timer(timer)
-        .try_init()
-        .map_err(|e| anyhow::anyhow!(e))?;
-    debug!(".. tracing subscriber initialized.");
-    Ok(())
 }
 
 fn setup_i18n() -> anyhow::Result<()> {

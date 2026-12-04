@@ -469,15 +469,9 @@ pub(crate) async fn dialog_recover_drafts(appwindow: &RnAppWindow, found_drafts:
                     canvas.set_unsaved_changes(true);
                     canvas.set_output_file(None);
 
-                    #[allow(clippy::collapsible_if)]
-                    if appwindow.autosave() {
-                        if let Err(err) = canvas.save_draft().await {
-                            error!(
-                                "Saving recovered draft '{}' as new draft '{}' failed.",
-                                draft.display(),
-                                canvas.draft_file_name()
-                            );
-                        }
+                    if appwindow.autosave() && !matches!(canvas.save_draft().await, Ok(true)) {
+                        error!("Unable to write the recovered whiteboard draft");
+                        continue;
                     }
                     debug!("Removing recovered draft '{}'..", draft.display());
                     if let Err(err) = fs::remove_file(draft) {

@@ -61,13 +61,20 @@ mod imp {
         fn activate(&self) {
             self.parent_activate();
 
-            // Reopen the default board saved by the previous Windows classroom.
+            // Reopen the default board, including the location used by earlier Windows versions.
             #[cfg(windows)]
             let previous_board = {
-                let path = glib::user_data_dir()
+                let legacy = glib::user_data_dir()
                     .join("OlaTeacherDisplay")
                     .join("随堂板书.rnote");
-                path.is_file().then(|| gio::File::for_path(&path))
+                let home_board = crate::env::whiteboard_dir()
+                    .ok()
+                    .map(|dir| dir.join("随堂板书.olabn"));
+                home_board
+                    .into_iter()
+                    .chain([legacy])
+                    .find(|path| path.is_file())
+                    .map(gio::File::for_path)
             };
             #[cfg(not(windows))]
             let previous_board = None;
@@ -150,6 +157,18 @@ mod imp {
             let window_group = WindowGroup::new();
             window_group.add_window(&appwindow);
 
+            appwindow.connect_map(|window| {
+                let renderer = gtk4::prelude::NativeExt::renderer(window);
+                let renderer_type = renderer.as_ref().map(|renderer| renderer.type_());
+                tracing::info!(
+                    renderer = renderer_type.map_or("unknown", |kind| kind.name()),
+                    scale = window.scale_factor(),
+                    gtk_major = gtk4::major_version(),
+                    gtk_minor = gtk4::minor_version(),
+                    gtk_micro = gtk4::micro_version(),
+                    "Whiteboard window mapped"
+                );
+            });
             appwindow.present();
 
             glib::spawn_future_local(clone!(

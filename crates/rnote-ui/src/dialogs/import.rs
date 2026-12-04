@@ -44,9 +44,14 @@ pub(crate) async fn filedialog_open_doc(appwindow: &RnAppWindow) {
         .default_filter(&filter)
         .build();
 
-    if let Some(current_workspace_dir) = appwindow.sidebar().workspacebrowser().dir_list_dir() {
-        filedialog.set_initial_folder(Some(&gio::File::for_path(current_workspace_dir)));
-    }
+    let folder = crate::env::default_board_folder().or_else(|| {
+        appwindow
+            .sidebar()
+            .workspacebrowser()
+            .dir_list_dir()
+            .map(gio::File::for_path)
+    });
+    filedialog.set_initial_folder(folder.as_ref());
 
     match filedialog.open_future(Some(appwindow)).await {
         Ok(selected_file) => {

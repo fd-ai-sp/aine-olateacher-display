@@ -1,7 +1,7 @@
 //! Store the classroom scene and its independently editable Rnote objects in one atomic file.
 use crate::{
-    Engine, WidgetFlags,
-    document::{Background, background::PatternStyle},
+    Document, Engine, WidgetFlags,
+    document::{Background, Layout, background::PatternStyle},
     engine::EngineSnapshot,
     fileformats::{FileFormatLoader, FileFormatSaver, rnoteformat::RnoteFile},
     pens::selector::geometry_fit::school,
@@ -272,16 +272,86 @@ pub fn classroom_paper() -> Background {
     }
 }
 
-/// Clear an infinite canvas or a classroom page in one undo step. An object crossing a page break
-/// belongs to the page containing its center.
+fn page_layout(doc: &Document) -> (f64, f64, i32) {
+    let height = doc.config.format.height().max(1.);
+    if doc.config.layout == Layout::Infinite {
+        // Camera and content padding change the document bounds as the user pans.
+        // Anchor the pages to the drawing origin so panning cannot renumber them.
+        (0., height, doc.classroom_page_count.unwrap_or(1).max(1))
+    } else {
+        (doc.y, height, (doc.height / height).ceil().max(1.) as i32)
+    }
+}
+
+/// Return the visible page index and the total shown in the classroom toolbar.
+pub fn page_counts(engine: &Engine) -> (i32, i32) {
+    let (origin, height, total) = page_layout(&engine.document);
+    let current =
+        ((engine.camera.viewport().mins.y - origin + height * 0.2) / height).floor() as i32;
+    (current.clamp(0, total - 1), total)
+}
+
+/// Append a blank page after the existing pages and any ink beyond them.
+pub fn add_page(engine: &mut Engine) -> WidgetFlags {
+    let (_, height, total) = page_layout(&engine.document);
+    let (index, mut flags) = match engine.document.config.layout {
+        Layout::Infinite => {
+            let content_bottom = engine
+                .store
+                .bounds_for_strokes(&engine.store.stroke_keys_as_rendered())
+                .map_or(0., |bounds| bounds.maxs.y);
+            let content_pages = (content_bottom / height).ceil() as i32;
+            let index = total.max(content_pages);
+            engine.document.classroom_page_count = Some(index.saturating_add(1));
+            (index, WidgetFlags::default())
+        }
+        Layout::FixedSize => (total, engine.doc_add_page_fixed_size()),
+        _ => return WidgetFlags::default(),
+    };
+    flags |= go_to_page(engine, index);
+    flags.store_modified = true;
+    flags
+}
+
+/// Scroll to the page without changing the zoom or constraining a free-form board.
+pub fn go_to_page(engine: &mut Engine, page: i32) -> WidgetFlags {
+    let doc = &mut engine.document;
+    let (origin, height, count) = page_layout(doc);
+    let infinite = doc.config.layout == Layout::Infinite;
+    let zoom = engine.camera.total_zoom();
+    let page_top = origin + f64::from(page.clamp(0, count - 1)) * height;
+    let offset = page_top * zoom - if infinite { 0. } else { 8. };
+    let mut flags = WidgetFlags::default();
+    if infinite {
+        // The saved page may be empty, so expand to the target viewport before clamping the camera.
+        let top = doc.y.min(page_top);
+        let end = doc.y + doc.height;
+        let bottom = end.max(page_top + engine.camera.size().y / zoom);
+        if top < doc.y || bottom > end {
+            doc.y = top;
+            doc.height = bottom - top;
+            flags.resize = true;
+        }
+    }
+    flags | engine.camera_set_offset(Vector2::new(engine.camera.offset().x, offset))
+}
+
+/// Clear the current classroom page in one undo step. An object crossing a page
+/// break belongs to the page containing its center.
 pub fn clear_page_content(engine: &mut Engine, page: i32) -> WidgetFlags {
     let doc = &engine.document;
-    let keys = if doc.config.layout == crate::document::Layout::Infinite {
+    let infinite = doc.config.layout == Layout::Infinite;
+    let (origin, height, count) = page_layout(doc);
+    let keys = if infinite && count == 1 {
         engine.store.stroke_keys_as_rendered()
     } else {
-        let height = doc.config.format.height().max(1.);
-        let top = doc.y + f64::from(page) * height;
-        let bottom = top + height;
+        let start = origin + f64::from(page) * height;
+        let top = if infinite && page == 0 { doc.y } else { start };
+        let bottom = if infinite && page == count - 1 {
+            (doc.y + doc.height).max(start + height)
+        } else {
+            start + height
+        };
         let bounds = Aabb::new(
             Vector2::new(doc.x, top),
             Vector2::new(doc.x + doc.width, bottom),

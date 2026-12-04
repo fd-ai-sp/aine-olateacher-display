@@ -31,7 +31,6 @@ pub(crate) fn handle_pointer_controller_event(
     let touch_drawing = canvas.touch_drawing();
     let gdk_event_type = event.event_type();
     let gdk_modifiers = event.modifier_state();
-    let _gdk_device = event.device().unwrap();
     let backlog_policy = canvas.engine_ref().penholder.backlog_policy();
     let is_stylus = event_is_stylus(event);
 
@@ -40,6 +39,12 @@ pub(crate) fn handle_pointer_controller_event(
 
     if reject_pointer_input(event, touch_drawing) {
         return (glib::Propagation::Proceed, pen_state, stylus_active);
+    }
+    if matches!(
+        gdk_event_type,
+        gdk::EventType::ButtonPress | gdk::EventType::TouchBegin
+    ) {
+        tracing::info!(input = ?gdk_event_type, stylus = is_stylus, "Whiteboard input started");
     }
 
     // GTK can deliver mouse motion events while a stylus is hovering or drawing.

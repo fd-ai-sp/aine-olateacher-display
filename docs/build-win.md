@@ -92,7 +92,9 @@ environment provided by MSYS2, so it is not portable.
 
 Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. The classroom connection, personal cloud drive, component catalog, and paper controls open from the editor header. Use **底板** to apply the classroom paper or open the full Rnote document settings. Use the native **框选转几何图** tool to fit selected ink or a bitmap region.
 
-The editor opens both ordinary Rnote files and whiteboards saved by previous classroom releases. On startup it reopens the existing 「随堂板书.rnote」 in the current user's `OlaTeacherDisplay` data directory when present. Use the editor's Save As command to edit a separate copy of an older board.
+Windows starts the board save and open dialogs in `%USERPROFILE%\.olabn`. Automatic drafts go into its `drafts` subdirectory. On startup the editor can recover earlier drafts from the previous cache and reopen 「随堂板书」 from the new directory or the earlier `OlaTeacherDisplay` data directory. The editor opens both `.olabn` and `.rnote` boards.
+
+Each run writes a timestamped log under `%USERPROFILE%\.olabn\logs` with the application version, renderer, operation checkpoints, GTK diagnostics and any Rust panic.
 
 ## Windows classroom package
 
@@ -113,7 +115,7 @@ $payload = (Resolve-Path 'target/classroom/OlaWhiteboard-Windows-x64').Path
 & makensis.exe /INPUTCHARSET UTF8 "/DClassroomPayload=$payload" build-aux/classroom_portable.nsi
 ```
 
-The EXE is written beside the payload directory. For existing portable copies, keep the adjacent `OlaWhiteboardData` directory. Board files and preferences stay in that directory.
+The EXE is written beside the payload directory. Keep the adjacent `OlaWhiteboardData` directory for existing portable preferences and recovery files. New local board saves default to the current user's `.olabn` directory.
 
 ### Current-user installer
 

@@ -7,6 +7,26 @@ use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 use tracing::debug;
 
+/// Board data and diagnostics belong to the current account even in portable mode.
+pub(crate) fn whiteboard_dir() -> anyhow::Result<PathBuf> {
+    let home = env::home_dir().context("Unable to locate the user's home directory")?;
+    Ok(home.join(".olabn"))
+}
+
+/// Start Windows board file pickers in the user directory.
+pub(crate) fn default_board_folder() -> Option<gtk4::gio::File> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let folder = whiteboard_dir().and_then(|dir| {
+        fs::create_dir_all(&dir)?;
+        Ok(gtk4::gio::File::for_path(dir))
+    });
+    folder
+        .inspect_err(|error| tracing::warn!(%error, "Unable to open the default board folder"))
+        .ok()
+}
+
 pub(crate) fn lib_dir() -> anyhow::Result<PathBuf> {
     if cfg!(target_os = "windows") {
         let exec_dir = exec_parent_dir()?;
@@ -102,16 +122,13 @@ pub(crate) fn app_cache_dir() -> anyhow::Result<PathBuf> {
 }
 
 pub(crate) fn drafts_dir() -> anyhow::Result<PathBuf> {
-    let app_cache_dir = crate::env::app_cache_dir()?;
-    let drafts_dir = app_cache_dir.join("drafts");
-    if !drafts_dir.exists() {
-        debug!(
-            "Drafts directory '{}' not yet present, creating..",
-            drafts_dir.display()
-        );
-        fs::create_dir(&drafts_dir)?;
-        debug!("Created drafts directory '{}'", drafts_dir.display());
-    }
+    let root = if cfg!(windows) {
+        whiteboard_dir()?
+    } else {
+        app_cache_dir()?
+    };
+    let drafts_dir = root.join("drafts");
+    fs::create_dir_all(&drafts_dir)?;
     Ok(drafts_dir)
 }
 

@@ -5,15 +5,9 @@ use gtk4::{self as gtk, gdk, glib};
 use p2d::math::Vector2;
 use rnote_compose::{
     Color, Style,
-    builders::{PenPathBuilderType, ShapeBuilderType},
-    constraints::ConstraintRatio,
+    builders::PenPathBuilderType,
     penpath::{Element, PenPath},
-    style::{
-        Composer, PressureCurve,
-        rough::roughoptions::FillStyle,
-        smooth::{LineCap, LineStyle},
-        textured::TexturedDotsDistribution,
-    },
+    style::{Composer, PressureCurve, textured::TexturedDotsDistribution},
 };
 use rnote_engine::{
     document::background::PatternStyle,
@@ -24,7 +18,6 @@ use rnote_engine::{
             brushconfig::{BrushConfig, BrushStyle},
             eraserconfig::EraserStyle,
             selectorconfig::SelectorStyle,
-            shaperconfig::ShaperStyle,
             toolsconfig::ToolStyle,
         },
     },
@@ -42,8 +35,6 @@ pub(super) enum Page {
     Eraser,
     More,
     Paper,
-    Shape,
-    ShapeStyle,
     Text,
     Emoji,
     Assist,
@@ -68,8 +59,6 @@ pub(super) struct DockMenus {
     tip: gtk::DrawingArea,
     tip_x: Cell<f64>,
     page: Cell<Option<Page>>,
-    shape_group: Cell<usize>,
-    fill: Cell<Color>,
 }
 
 impl DockMenus {
@@ -104,8 +93,6 @@ impl DockMenus {
             tip,
             tip_x: Cell::new(0.),
             page: Cell::new(None),
-            shape_group: Cell::new(0),
-            fill: Cell::new(Color::new(0.8, 0.9, 0.82, 1.)),
         });
         // Dismiss the popup while letting the same press reach the next tool or the canvas.
         let dismiss = gtk::GestureClick::new();
@@ -248,6 +235,7 @@ impl DockMenus {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        tracing::info!(menu = ?page, "Opening whiteboard tool menu");
         self.page.set(Some(page));
         super::classroom_chrome::clear(&self.body);
         match page {
@@ -259,8 +247,6 @@ impl DockMenus {
             Page::Eraser => self.eraser_menu(&window),
             Page::More => self.more(),
             Page::Paper => self.paper_settings(&window),
-            Page::Shape => self.shapes(&window),
-            Page::ShapeStyle => self.shape_style(&window),
             Page::Text => self.text_menu(&window),
             Page::Emoji => self.emoji(),
             Page::Assist => self.assist(&window),
@@ -716,9 +702,8 @@ impl DockMenus {
 
     fn more(self: &Rc<Self>) {
         self.body.append(&grid(
-            4,
+            3,
             [
-                ("形状", "shapebuilder-rectangle-symbolic", Page::Shape),
                 ("文字", "pen-typewriter-symbolic", Page::Text),
                 ("辅助", "pen-tools-symbolic", Page::Assist),
                 (
@@ -830,315 +815,6 @@ impl DockMenus {
             },
         );
         self.body.append(&reset);
-    }
-
-    fn shapes(self: &Rc<Self>, window: &RnAppWindow) {
-        use ShapeBuilderType::*;
-        const GROUPS: &[&[(&str, &str, ShapeBuilderType)]] = &[
-            &[
-                ("直线", "line", Line),
-                ("箭头", "arrow", Arrow),
-                ("矩形", "rectangle", Rectangle),
-                ("网格", "grid", Grid),
-                ("椭圆", "ellipse", Ellipse),
-                ("焦点椭圆", "fociellipse", FociEllipse),
-            ],
-            &[
-                ("二维坐标系", "coordsystem2d", CoordSystem2D),
-                ("三维坐标系", "coordsystem3d", CoordSystem3D),
-                ("单象限", "quadrantcoordsystem2d", QuadrantCoordSystem2D),
-            ],
-            &[
-                ("二次贝塞尔", "quadbez", QuadBez),
-                ("三次贝塞尔", "cubbez", CubBez),
-                ("折线", "polyline", Polyline),
-                ("多边形", "polygon", Polygon),
-            ],
-        ];
-        self.body.append(&self.link("形状", Page::More, true));
-        let group = self.shape_group.get();
-        let tabs = row(3);
-        tabs.set_homogeneous(true);
-        for (index, title) in ["基础", "坐标", "曲线"].into_iter().enumerate() {
-            tabs.append(
-                &self.option(title, "ola-menu-key", index == group, move |menus, _| {
-                    menus.shape_group.set(index);
-                    menus.show(Page::Shape);
-                }),
-            );
-        }
-        self.body.append(&tabs);
-        let chosen = window
-            .engine_config()
-            .read()
-            .pens_config
-            .shaper_config
-            .builder_type;
-        self.body.append(&grid(
-            3,
-            GROUPS[group].iter().map(|&(title, mark, builder)| {
-                let symbol = format!("shapebuilder-{mark}-symbolic");
-                self.tile(
-                    title,
-                    &symbol,
-                    window.pen_style() == PenStyle::Shaper && chosen as u32 == builder as u32,
-                    move |menus, window| {
-                        window
-                            .engine_config()
-                            .write()
-                            .pens_config
-                            .shaper_config
-                            .builder_type = builder;
-                        window.set_pen_style(PenStyle::Shaper);
-                        if matches!(builder, ShapeBuilderType::Grid) {
-                            window
-                                .overlays()
-                                .dispatch_toast_text("先拖出一个格子，再拖出整个网格", None);
-                        }
-                        menus.close(false);
-                    },
-                )
-            }),
-        ));
-        self.body
-            .append(&self.link("样式", Page::ShapeStyle, false));
-    }
-
-    fn shape_style(self: &Rc<Self>, window: &RnAppWindow) {
-        let shape = window
-            .engine_config()
-            .read()
-            .pens_config
-            .shaper_config
-            .clone();
-        let rough = matches!(shape.style, ShaperStyle::Rough);
-        self.body.append(&self.link("样式", Page::Shape, true));
-        let weak = Rc::downgrade(self);
-        self.body.append(&field(
-            window,
-            "笔触",
-            &["平滑", "手绘"],
-            u32::from(rough),
-            move |window, i| {
-                window
-                    .engine_config()
-                    .write()
-                    .pens_config
-                    .shaper_config
-                    .style = if i == 0 {
-                    ShaperStyle::Smooth
-                } else {
-                    ShaperStyle::Rough
-                };
-                if let Some(menus) = weak.upgrade() {
-                    menus.show(Page::ShapeStyle);
-                }
-            },
-        ));
-        self.body.append(&slider(
-            window,
-            "线宽",
-            1.,
-            32.,
-            if rough {
-                shape.rough_options.stroke_width
-            } else {
-                shape.smooth_options.stroke_width
-            },
-            move |window, value| {
-                let shared = window.engine_config();
-                let mut config = shared.write();
-                let shape = &mut config.pens_config.shaper_config;
-                if rough {
-                    shape.rough_options.stroke_width = value;
-                } else {
-                    shape.smooth_options.stroke_width = value;
-                    shape.smooth_options.update_piet_stroke_style();
-                }
-            },
-        ));
-        let ratios = [
-            None,
-            Some(ConstraintRatio::OneToOne),
-            Some(ConstraintRatio::ThreeToTwo),
-            Some(ConstraintRatio::Golden),
-            Some(ConstraintRatio::Horizontal),
-            Some(ConstraintRatio::Vertical),
-        ];
-        let selected = if shape.constraints.enabled {
-            ratios
-                .iter()
-                .position(|ratio| {
-                    ratio
-                        .as_ref()
-                        .is_some_and(|r| shape.constraints.ratios.contains(r))
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        self.body.append(&field(
-            window,
-            "比例约束",
-            &["自由", "1∶1", "3∶2", "黄金比例", "水平", "垂直"],
-            selected as u32,
-            move |window, i| {
-                let shared = window.engine_config();
-                let mut config = shared.write();
-                let constraints = &mut config.pens_config.shaper_config.constraints;
-                constraints.enabled = ratios[i].is_some();
-                constraints.ratios = ratios[i].iter().cloned().collect();
-            },
-        ));
-        if !rough {
-            let styles = [
-                LineStyle::Solid,
-                LineStyle::Dotted,
-                LineStyle::DashedNarrow,
-                LineStyle::DashedEquidistant,
-                LineStyle::DashedWide,
-            ];
-            self.body.append(&field(
-                window,
-                "线型",
-                &["实线", "点线", "短间距虚线", "等距虚线", "宽间距虚线"],
-                shape.smooth_options.line_style as u32,
-                move |window, i| {
-                    window
-                        .engine_config()
-                        .write()
-                        .pens_config
-                        .shaper_config
-                        .smooth_options
-                        .update_line_style(styles[i])
-                },
-            ));
-            self.body.append(&field(
-                window,
-                "端点",
-                &["平头", "圆头"],
-                shape.smooth_options.line_cap as u32,
-                move |window, i| {
-                    window
-                        .engine_config()
-                        .write()
-                        .pens_config
-                        .shaper_config
-                        .smooth_options
-                        .update_line_cap([LineCap::Straight, LineCap::Rounded][i])
-                },
-            ));
-        }
-        let color = if rough {
-            shape.rough_options.fill_color
-        } else {
-            shape.smooth_options.fill_color
-        };
-        let filled = color.is_some_and(|color| color.a > 0.);
-        let fills = row(5);
-        fills.append(
-            &self.option("填充", "ola-menu-key", filled, move |menus, window| {
-                set_shape_fill(window, if filled { None } else { Some(menus.fill.get()) });
-                menus.show(Page::ShapeStyle);
-            }),
-        );
-        let color_button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-        color_button.set_tooltip_text(Some("填充颜色"));
-        color_button.set_rgba(&gdk::RGBA::from_compose_color(
-            color.filter(|_| filled).unwrap_or_else(|| self.fill.get()),
-        ));
-        let weak = Rc::downgrade(self);
-        let parent = window.downgrade();
-        color_button.connect_rgba_notify(move |button| {
-            if let (Some(menus), Some(window)) = (weak.upgrade(), parent.upgrade()) {
-                let color = button.rgba().into_compose_color();
-                menus.fill.set(color);
-                set_shape_fill(&window, Some(color));
-                menus.show(Page::ShapeStyle);
-            }
-        });
-        fills.append(&color_button);
-        self.body.append(&fills);
-        if rough && filled {
-            let styles = [
-                FillStyle::Solid,
-                FillStyle::Hachure,
-                FillStyle::Crosshatch,
-                FillStyle::ZigZag,
-                FillStyle::ZigZagLine,
-                FillStyle::Dots,
-                FillStyle::Dashed,
-            ];
-            let index = styles
-                .iter()
-                .position(|style| {
-                    std::mem::discriminant(style)
-                        == std::mem::discriminant(&shape.rough_options.fill_style)
-                })
-                .unwrap_or(0);
-            self.body.append(&field(
-                window,
-                "填充样式",
-                &["实色", "排线", "交叉线", "锯齿", "锯齿线", "点阵", "虚线"],
-                index as u32,
-                move |window, i| {
-                    window
-                        .engine_config()
-                        .write()
-                        .pens_config
-                        .shaper_config
-                        .rough_options
-                        .fill_style = styles[i]
-                },
-            ));
-            self.body.append(&slider(
-                window,
-                "排线角度",
-                -90.,
-                90.,
-                shape.rough_options.hachure_angle.to_degrees(),
-                |window, value| {
-                    window
-                        .engine_config()
-                        .write()
-                        .pens_config
-                        .shaper_config
-                        .rough_options
-                        .hachure_angle = value.to_radians()
-                },
-            ));
-        }
-        self.body.append(&self.option(
-            "荧光模式",
-            "ola-menu-key",
-            shape.highlight_mode,
-            move |menus, window| {
-                window
-                    .engine_config()
-                    .write()
-                    .pens_config
-                    .shaper_config
-                    .highlight_mode = !shape.highlight_mode;
-                menus.show(Page::ShapeStyle);
-            },
-        ));
-        if shape.highlight_mode {
-            self.body.append(&slider(
-                window,
-                "不透明度",
-                1.,
-                100.,
-                shape.highlight_opacity * 100.,
-                |window, value| {
-                    window
-                        .engine_config()
-                        .write()
-                        .pens_config
-                        .shaper_config
-                        .highlight_opacity = value / 100.
-                },
-            ));
-        }
     }
 
     fn text_menu(self: &Rc<Self>, window: &RnAppWindow) {
@@ -1514,16 +1190,6 @@ fn set_brush_width(window: &RnAppWindow, width: f64) {
         BrushStyle::Solid => brush.solid_options.stroke_width = width,
         BrushStyle::Marker => brush.marker_options.stroke_width = width,
         BrushStyle::Textured => brush.textured_options.stroke_width = width,
-    }
-}
-
-fn set_shape_fill(window: &RnAppWindow, color: Option<Color>) {
-    let shared = window.engine_config();
-    let mut config = shared.write();
-    let shape = &mut config.pens_config.shaper_config;
-    match shape.style {
-        ShaperStyle::Smooth => shape.smooth_options.fill_color = color,
-        ShaperStyle::Rough => shape.rough_options.fill_color = color,
     }
 }
 

@@ -72,8 +72,8 @@ fn popover(anchor: &impl IsA<gtk::Button>) -> gtk::Box {
         .expect("the dock trigger must open its floating menu on the first click")
 }
 
-fn press(root: &impl IsA<gtk::Widget>, label: &str) {
-    let button = widgets(root)
+fn find_button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
+    widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
         .find(|button| {
@@ -87,7 +87,11 @@ fn press(root: &impl IsA<gtk::Widget>, label: &str) {
                     })
                 })
         })
-        .unwrap_or_else(|| panic!("missing enabled tool option {label}"));
+}
+
+fn press(root: &impl IsA<gtk::Widget>, label: &str) {
+    let button =
+        find_button(root, label).unwrap_or_else(|| panic!("missing enabled tool option {label}"));
     assert!(button.is_sensitive(), "{label} must be enabled");
     button.emit_clicked();
     iterate();
@@ -144,6 +148,12 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
 
     if std::env::var_os("OLA_TEST_NATIVE_CLEAR_PAGE").is_some() {
         exercise_clear_page(&window);
+        window.close();
+        iterate();
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_PAGES").is_some() {
+        exercise_page_controls(&window);
         window.close();
         iterate();
         return;
@@ -352,25 +362,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     ));
 
     more.emit_clicked();
-    press(&popover(&more), "形状");
-    press(&popover(&more), "样式");
-    choose(&popover(&more), "笔触", 1);
-    press(&popover(&more), "填充");
-    choose(&popover(&more), "填充样式", 2);
-    press(&popover(&more), "样式");
-    press(&popover(&more), "曲线");
-    press(&popover(&more), "多边形");
-    assert!(matches!(
-        window
-            .engine_config()
-            .read()
-            .pens_config
-            .shaper_config
-            .builder_type,
-        ShapeBuilderType::Polygon
-    ));
-
-    more.emit_clicked();
+    assert!(find_button(&popover(&more), "形状").is_none());
     press(&popover(&more), "文字");
     press(&popover(&more), "粗体");
     press(&popover(&more), "居中");
@@ -616,6 +608,91 @@ fn exercise_document_menu(window: &RnAppWindow) {
     menu.popdown();
 }
 
+fn exercise_page_controls(window: &RnAppWindow) {
+    use rnote_engine::{document::Layout, engine::EngineSnapshot};
+
+    let canvas = window.active_tab_canvas().unwrap();
+    let add = find_button(window, "添加一页").unwrap();
+    let previous = find_button(window, "上一页").unwrap();
+    let next = find_button(window, "下一页").unwrap();
+    assert!(
+        add.is_mapped(),
+        "new infinite boards must show the page controls"
+    );
+    let number = widgets(window)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+        .find(|label| label.label() == "1 / 1")
+        .unwrap();
+    assert!(add.is_sensitive());
+    assert!(!previous.is_sensitive() && !next.is_sensitive());
+
+    let insert = |text: &str, y: f64| {
+        window.set_pen_style(PenStyle::Brush);
+        let flags = canvas
+            .engine_mut()
+            .insert_text(text.into(), Some(Vector2::new(80., y)));
+        canvas.emit_handle_widget_flags(flags);
+        iterate();
+    };
+    insert("第一页", 100.);
+    canvas.set_unsaved_changes(false);
+    press(window, "添加一页");
+    assert_eq!(number.label(), "2 / 2");
+    assert!(
+        canvas.unsaved_changes(),
+        "adding a blank page requires saving"
+    );
+    assert_eq!(canvas.engine_ref().document.config.layout, Layout::Infinite);
+    let second_page = canvas.engine_ref().document.config.format.height();
+    insert("第二页", second_page + 100.);
+    press(window, "添加一页");
+    assert_eq!(number.label(), "3 / 3");
+    capture_preview(window, "native-classroom-pages.png");
+
+    let context = glib::MainContext::default();
+    let encoder = canvas.engine_ref().save_as_rnote_bytes("分页.olabn".into());
+    let saved = context.block_on(encoder).unwrap().unwrap();
+    let recovered = context
+        .block_on(EngineSnapshot::load_from_rnote_bytes(saved))
+        .unwrap();
+    let flags = canvas.engine_mut().load_snapshot(recovered);
+    canvas.emit_handle_widget_flags(flags);
+    iterate();
+    assert_eq!(
+        number.label(),
+        "3 / 3",
+        "the blank last page survives saving"
+    );
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        2
+    );
+
+    press(window, "上一页");
+    assert_eq!(number.label(), "2 / 3");
+    press(window, "上一页");
+    assert_eq!(number.label(), "1 / 3");
+    assert!(!previous.is_sensitive() && next.is_sensitive());
+    press(window, "下一页");
+    assert_eq!(number.label(), "2 / 3");
+
+    let eraser = window.overlays().penpicker().eraser_toggle();
+    eraser.emit_clicked();
+    press(&popover(&eraser), "清屏");
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        1
+    );
+    window.overlays().penpicker().undo_button().emit_clicked();
+    iterate();
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        2
+    );
+    canvas.set_unsaved_changes(false);
+}
+
 fn exercise_infinite_canvas(window: &RnAppWindow) {
     use rnote_compose::penevent::PenEvent;
     use rnote_engine::{document::Layout, engine::EngineSnapshot};
@@ -827,6 +904,12 @@ fn exercise_fullscreen(window: &RnAppWindow) {
             )
         })
         .expect("the window controls have a fullscreen button");
+    let exit = named(window, "ola-exit-trigger");
+    assert_eq!(
+        button.next_sibling().as_ref(),
+        Some(exit.upcast_ref::<gtk::Widget>()),
+        "the fullscreen and restore toggle must sit immediately before Exit"
+    );
     let surface = gtk::prelude::NativeExt::surface(window).unwrap();
     let original = (surface.width(), surface.height());
     let screen = surface
@@ -838,7 +921,7 @@ fn exercise_fullscreen(window: &RnAppWindow) {
     wait_for(|| (window.is_fullscreen() || window.is_maximized()).then_some(()));
     assert!(
         window.is_fullscreen(),
-        "the header button must cover the full screen"
+        "the dock button must cover the full screen"
     );
     wait_for(|| {
         ((surface.width() - screen.width()).abs() <= 1
@@ -1229,7 +1312,9 @@ fn exercise_cloud_board(window: &RnAppWindow) {
 fn exercise_exit(window: &RnAppWindow) {
     let exit = named(window, "ola-exit-trigger");
     assert!(exit.child().unwrap().is::<gtk::Image>());
-    let divider = exit.prev_sibling().unwrap();
+    let fullscreen = exit.prev_sibling().unwrap();
+    assert_eq!(fullscreen.tooltip_text().as_deref(), Some("进入全屏"));
+    let divider = fullscreen.prev_sibling().unwrap();
     assert!(divider.is::<gtk::Separator>());
     let redo = window.overlays().penpicker().redo_button();
     assert_eq!(divider.prev_sibling().as_ref(), Some(redo.upcast_ref()));

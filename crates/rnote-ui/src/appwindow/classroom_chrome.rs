@@ -11,7 +11,7 @@ use p2d::{
 };
 use rnote_compose::shapes::Shapeable;
 use rnote_engine::{
-    Drawable, Engine, WidgetFlags,
+    Drawable, WidgetFlags, classroom_document,
     document::Layout,
     pens::{PenStyle, pensconfig::selectorconfig::SelectorStyle},
     strokes::ShapeStroke,
@@ -152,7 +152,6 @@ pub(super) struct Chrome {
     geometry_cursor: Option<gdk::Cursor>,
     selection_style: Cell<SelectorStyle>,
     geometry_hint: RefCell<Option<adw::Toast>>,
-    page_controls: gtk::Box,
     page_number: gtk::Label,
     page_previous: gtk::Button,
     page_next: gtk::Button,
@@ -405,7 +404,6 @@ impl Chrome {
             geometry_cursor: gdk::Cursor::from_name("crosshair", None),
             selection_style: Cell::default(),
             geometry_hint: RefCell::new(None),
-            page_controls: navigation,
             page_number,
             page_previous,
             page_next,
@@ -416,15 +414,15 @@ impl Chrome {
 
     pub(super) fn refresh_board_controls(&self, canvas: &RnCanvas) {
         let engine = canvas.engine_ref();
-        self.page_controls
-            .set_visible(engine.document.config.layout != Layout::Infinite);
-        let (page, pages) = page_counts(&engine);
+        let (page, pages) = classroom_document::page_counts(&engine);
         self.page_number
             .set_text(&format!("{} / {pages}", page + 1));
         self.page_previous.set_sensitive(page > 0);
         self.page_next.set_sensitive(page + 1 < pages);
-        self.page_add
-            .set_sensitive(engine.document.config.layout == Layout::FixedSize);
+        self.page_add.set_sensitive(matches!(
+            engine.document.config.layout,
+            Layout::FixedSize | Layout::Infinite
+        ));
         self.zoom_number
             .set_label(&format!("{:.0}%", 100. * engine.camera.total_zoom()));
     }
@@ -772,14 +770,24 @@ fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::
         move |_| classroom::show_catalog(&window)
     ));
     right.append(&catalog);
+    header.pack_end(&right);
 
+    (connection, drive, catalog, count)
+}
+
+fn fullscreen_button(window: &RnAppWindow) -> gtk::Button {
     let fullscreen = icon_button("fullscreen", "进入全屏", 23);
+    fullscreen.add_css_class("ola-tool");
     fullscreen.set_action_name(Some("win.fullscreen"));
     fullscreen.update_property(&[gtk::accessible::Property::Label("进入全屏")]);
     window.connect_fullscreened_notify(glib::clone!(
         #[weak]
         fullscreen,
         move |window| {
+            tracing::info!(
+                fullscreen = window.is_fullscreen(),
+                "Whiteboard window mode changed"
+            );
             let (symbol, hint) = if window.is_fullscreen() {
                 ("restore", "退出全屏")
             } else {
@@ -790,10 +798,7 @@ fn header(window: &RnAppWindow) -> (gtk::Button, gtk::Button, gtk::Button, gtk::
             fullscreen.update_property(&[gtk::accessible::Property::Label(hint)]);
         }
     ));
-    right.append(&fullscreen);
-    header.pack_end(&right);
-
-    (connection, drive, catalog, count)
+    fullscreen
 }
 
 fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
@@ -1031,6 +1036,7 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
         dock.append(&button);
     }
     dock.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    dock.append(&fullscreen_button(window));
     let exit = icon_button("exit", "退出白板", 23);
     exit.set_widget_name("ola-exit-trigger");
     exit.add_css_class("ola-tool");
@@ -1043,23 +1049,15 @@ fn tools(window: &RnAppWindow) -> (gtk::Box, std::rc::Rc<DockMenus>) {
     (dock, menus)
 }
 
-fn page_counts(engine: &Engine) -> (i32, i32) {
-    let doc = &engine.document;
-    let height = doc.config.format.height().max(1.);
-    let total = (doc.height / height).ceil().max(1.) as i32;
-    let current =
-        ((engine.camera.viewport().mins.y - doc.y + height * 0.2) / height).floor() as i32;
-    (current.clamp(0, total - 1), total)
-}
-
 pub(super) fn clear_current_page(window: &RnAppWindow) {
     let Some(canvas) = window.active_tab_canvas() else {
         return;
     };
     let flags = {
         let mut engine = canvas.engine_mut();
-        let (current, _) = page_counts(&engine);
-        rnote_engine::classroom_document::clear_page_content(&mut engine, current)
+        let (current, _) = classroom_document::page_counts(&engine);
+        tracing::info!(page = current + 1, "Clearing whiteboard page");
+        classroom_document::clear_page_content(&mut engine, current)
     };
     canvas.emit_handle_widget_flags(flags);
 }
@@ -1070,9 +1068,10 @@ fn move_page(window: &RnAppWindow, direction: i32) {
     };
     let flags = {
         let mut engine = canvas.engine_mut();
-        let (current, total) = page_counts(&engine);
+        let (current, total) = classroom_document::page_counts(&engine);
         let page = (current + direction).clamp(0, total - 1);
-        page_to(&mut engine, page)
+        tracing::info!(page = page + 1, "Turning whiteboard page");
+        classroom_document::go_to_page(&mut engine, page)
     };
     canvas.emit_handle_widget_flags(flags);
 }
@@ -1081,16 +1080,7 @@ fn add_page(window: &RnAppWindow) {
     let Some(canvas) = window.active_tab_canvas() else {
         return;
     };
-    let flags = {
-        let mut engine = canvas.engine_mut();
-        let (_, count) = page_counts(&engine);
-        engine.doc_add_page_fixed_size() | page_to(&mut engine, count)
-    };
+    tracing::info!("Adding whiteboard page");
+    let flags = classroom_document::add_page(&mut canvas.engine_mut());
     canvas.emit_handle_widget_flags(flags);
-}
-
-fn page_to(engine: &mut Engine, page: i32) -> rnote_engine::WidgetFlags {
-    let page_y = engine.document.y + f64::from(page) * engine.document.config.format.height();
-    let y = page_y * engine.camera.total_zoom() - 8.;
-    engine.camera_set_offset(Vector2::new(engine.camera.offset().x, y))
 }

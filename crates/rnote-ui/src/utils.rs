@@ -29,26 +29,30 @@ where
 }
 
 pub(crate) fn find_drafts() -> Vec<PathBuf> {
-    let drafts_dir = match crate::env::drafts_dir() {
-        Ok(d) => d,
-        Err(err) => {
-            error!("Unable to retrieve drafts directory: {err}");
-            return Vec::new();
-        }
+    let drafts_dir = crate::env::drafts_dir()
+        .inspect_err(|err| error!("Unable to retrieve drafts directory: {err}"))
+        .ok();
+    // Expose existing portable and installed drafts without moving their files.
+    let legacy = if cfg!(windows) {
+        crate::env::cache_dir()
+            .ok()
+            .map(|dir| dir.join(crate::config::APP_NAME).join("drafts"))
+            .filter(|path| Some(path) != drafts_dir.as_ref())
+    } else {
+        None
     };
-    let read_dir = match fs::read_dir(&drafts_dir) {
-        Ok(r) => r,
-        Err(err) => {
-            error!(
-                "Unable to list drafts in directory '{}': {err}",
-                drafts_dir.display()
-            );
-            return Vec::new();
-        }
-    };
-
-    read_dir
+    [drafts_dir, legacy]
         .into_iter()
+        .flatten()
+        .filter_map(|dir| match fs::read_dir(dir) {
+            Ok(entries) => Some(entries),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                error!("Unable to list whiteboard drafts: {err}");
+                None
+            }
+        })
+        .flatten()
         .filter_map(|entry| {
             let entry = entry.ok()?.path();
             if FileType::lookup_file_type(&gio::File::for_path(&entry)) == FileType::RnoteFile {

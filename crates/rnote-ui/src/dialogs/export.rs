@@ -48,10 +48,9 @@ pub(crate) async fn dialog_save_doc_as_with_name(
         .default_filter(&filter)
         .build();
 
-    // Save As starts alongside the existing file, with the current board extension.
-    let folder = canvas
-        .output_file()
-        .and_then(|file| file.parent())
+    // Start local board copies in the user board folder, including copies of older boards.
+    let folder = crate::env::default_board_folder()
+        .or_else(|| canvas.output_file().and_then(|file| file.parent()))
         .or_else(|| {
             appwindow
                 .sidebar()
