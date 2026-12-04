@@ -7,7 +7,7 @@ license.workspace = true
 name = "rnote"
 repository.workspace = true
 rust-version.workspace = true
-version = "1.1.2"
+version = "1.1.3"
 
 [dependencies]
 classroom-link = { path = "../classroom-link" }

@@ -1,4 +1,4 @@
-project('rnote', ['rust', 'cpp'], version: '1.1.2', meson_version: '>= 1.0')
+project('rnote', ['rust', 'cpp'], version: '1.1.3', meson_version: '>= 1.0')
 # add a patch suffix for alpha or beta versions in format '-<alpha|beta>.<x>'.
 patch = ''
 
