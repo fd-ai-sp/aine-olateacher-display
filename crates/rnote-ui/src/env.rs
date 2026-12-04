@@ -120,14 +120,9 @@ pub(crate) fn setup_env() -> anyhow::Result<()> {
     if cfg!(target_os = "windows") {
         let data_dir = data_dir()?;
         let lib_dir = lib_dir()?;
-        let installed_browser = exec_parent_dir()?.join("WebView2");
 
         // SAFETY: this setup only happens while still being single-threaded
         unsafe {
-            // The installer owns this sibling directory. A portable copy uses Windows' WebView2.
-            if installed_browser.is_dir() {
-                std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", installed_browser);
-            }
             std::env::set_var("XDG_DATA_DIRS", data_dir);
             std::env::set_var(
                 "GDK_PIXBUF_MODULEDIR",

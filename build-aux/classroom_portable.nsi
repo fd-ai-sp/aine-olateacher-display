@@ -1,13 +1,9 @@
-; Single-file classroom distribution for computers with the WebView2 runtime.
+; Single-file distribution of the native GTK classroom.
 Unicode true
 !include FileFunc.nsh
 !include LogicLib.nsh
 !include x64.nsh
 !include WinMessages.nsh
-!define WebViewRegistration "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-!if /FileExists "${ClassroomPayload}\bin\WebView2\msedgewebview2.exe"
-  !error "Use the classroom payload without the installer's private WebView2 runtime."
-!endif
 !getdllversion "${ClassroomPayload}\bin\OlaWhiteboard.exe" BOARD_
 !define BoardVersion "${BOARD_1}.${BOARD_2}.${BOARD_3}"
 !define /ifndef PortableOutput "${ClassroomPayload}\..\OlaWhiteboard-Portable-x64-v${BoardVersion}.exe"
@@ -69,7 +65,6 @@ Function .onGUIInit
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "正在打开欧拉白板", i 0x5000000E, i 0, i 0, i r1, i r2, p $HWNDPARENT, p 0, p 0, p 0)p.s'
   Pop $startupPicture
   SendMessage $startupPicture ${STM_SETIMAGE} 0 $startupBitmap
-  System::Call 'kernel32::SetEnvironmentVariableW(w "OLA_WHITEBOARD_PORTABLE_CARD", w "1")'
 FunctionEnd
 !delfile "${startupDib}"
 
@@ -109,8 +104,7 @@ Function RunWhiteboard
   System::Free $8
   System::Call 'kernel32::CloseHandle(p r7)'
 
-  ; The child presents its board only when WebView2 is ready. Also allow any titled
-  ; failure window or native document window to replace the card.
+  ; Hand the screen over to the native editor or a visible error window.
   ${Do}
     System::Call 'kernel32::WaitForSingleObject(p r5, i 25)i.r0'
     ${If} $0 != 258 ; WAIT_TIMEOUT
@@ -151,25 +145,6 @@ Section
     SetErrorLevel 1
     Quit
   ${EndIf}
-  ReadEnvStr $3 "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"
-  StrCmp $3 "" find_shared_runtime
-  ; Respect an explicitly configured browser location, as the WebView2 loader does.
-  IfFileExists "$3\msedgewebview2.exe" runtime_ready runtime_unavailable
-find_shared_runtime:
-  ; EdgeUpdate registers the version for both standard and managed installation paths.
-  SetRegView 32
-  ReadRegStr $3 HKCU "${WebViewRegistration}" "pv"
-  StrCmp $3 "" find_machine_runtime
-  StrCmp $3 "0.0.0.0" find_machine_runtime runtime_ready
-find_machine_runtime:
-  ReadRegStr $3 HKLM "${WebViewRegistration}" "pv"
-  StrCmp $3 "" runtime_unavailable
-  StrCmp $3 "0.0.0.0" runtime_unavailable runtime_ready
-runtime_unavailable:
-  MessageBox MB_ICONSTOP "未找到可用的 Microsoft Edge WebView2 运行时。请使用自带内核的欧拉白板安装包，或安装 WebView2 后再打开绿色版。"
-  SetErrorLevel 1
-  Quit
-runtime_ready:
   System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r9)'
   StrCpy $1 "$EXEDIR\OlaWhiteboardData"
   ClearErrors
@@ -189,12 +164,11 @@ runtime_ready:
   System::Call 'kernel32::SetEnvironmentVariableW(w "TEMP", w "$PLUGINSDIR\Temp")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "TMP", w "$PLUGINSDIR\Temp")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "TMPDIR", w "$PLUGINSDIR\Temp")'
-  ; Keep board files, preferences and the browser profile with the portable copy.
+  ; Keep board files and preferences with the portable copy.
   System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_DATA_HOME", w "$1")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_CACHE_HOME", w "$1\cache")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_CONFIG_HOME", w "$1\config")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "GSETTINGS_BACKEND", w "keyfile")'
-  System::Call 'kernel32::SetEnvironmentVariableW(w "WEBVIEW2_USER_DATA_FOLDER", w "$1\OlaTeacherDisplay\webview")'
   SetOutPath "$9"
   ${GetParameters} $2
   ClearErrors

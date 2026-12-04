@@ -1,14 +1,15 @@
 use super::geometry_fit::{self, Figure, Fit};
 
 use crate::{
-    StrokeStore, WidgetFlags,
+    Camera, Engine, StrokeStore, WidgetFlags,
     engine::EngineViewMut,
+    pens::Pen,
     store::StrokeKey,
     strokes::{BitmapImage, ShapeStroke, Stroke},
 };
 use p2d::{bounding_volume::Aabb, math::Vector2};
 use rnote_compose::{Style, shapes::Shape};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 /// Sample only the framed part of the original bitmap. The affine is also used when
 /// drawing the bitmap, so a moved, scaled or rotated image stays aligned with its overlay.
@@ -89,12 +90,70 @@ pub fn bitmap_outline(bitmap: &BitmapImage, area: Aabb) -> Fit {
     geometry_fit::fit_outline(&cells.into_iter().flatten().collect::<Vec<_>>())
 }
 
-/// Commit only a unique fit. Brush originals and their replacement enter a single history
-/// entry. A bitmap is only an input and is never trashed or rewritten.
+/// A proposed fit is bound to the exact objects used to produce it. A late
+/// response can never replace ink that has since been modified or reopened.
+#[derive(Clone, Debug)]
+pub struct GeometryChoices {
+    input: Vec<(StrokeKey, Arc<Stroke>)>,
+    originals: Vec<StrokeKey>,
+    figures: Vec<Figure>,
+    style: Style,
+}
+
+impl GeometryChoices {
+    pub fn figures(&self) -> &[Figure] {
+        &self.figures
+    }
+}
+
+impl Engine {
+    pub fn take_classroom_geometry_choices(&mut self) -> Option<GeometryChoices> {
+        match self.penholder.current_pen_mut() {
+            Pen::Selector(selector) => selector.geometry_choices.take(),
+            _ => None,
+        }
+    }
+
+    pub fn apply_classroom_geometry_choice(
+        &mut self,
+        choices: GeometryChoices,
+        index: usize,
+    ) -> anyhow::Result<WidgetFlags> {
+        let figure = choices
+            .figures
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| anyhow::anyhow!("未选择有效的候选图形"))?;
+        anyhow::ensure!(
+            choices.input.iter().all(|(key, original)| {
+                self.store.trashed(*key) == Some(false)
+                    && self
+                        .store
+                        .get_stroke_arc(*key)
+                        .is_some_and(|stroke| Arc::ptr_eq(&stroke, original))
+            }),
+            "板书已变动，请重新框选"
+        );
+        let mut flags = WidgetFlags::default();
+        commit(
+            figure,
+            &choices.originals,
+            &choices.style,
+            &mut self.store,
+            &self.camera,
+            &mut flags,
+        )?;
+        Ok(flags | self.current_pen_update_state())
+    }
+}
+
+/// Commit a unique result immediately. Ambiguous results leave the source
+/// untouched until the teacher chooses from the fitter's existing candidates.
 pub(super) fn convert(
     area: Aabb,
     view: &mut EngineViewMut,
     flags: &mut WidgetFlags,
+    pending: &mut Option<GeometryChoices>,
 ) -> Vec<StrokeKey> {
     let keys = view
         .store
@@ -123,25 +182,49 @@ pub(super) fn convert(
             originals.push(key);
         }
     }
-    let shapes = if originals.is_empty() {
-        view.store
+    let (fit, inputs) = if originals.is_empty() {
+        let bitmap = view
+            .store
             .stroke_keys_as_rendered_intersecting_bounds(area)
-            .iter()
+            .into_iter()
             .rev()
-            .find_map(|key| {
-                if let Stroke::BitmapImage(bitmap) = view.store.get_stroke_ref(*key)? {
-                    Some(bitmap_outline(bitmap, area))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default()
+            .find_map(|key| match view.store.get_stroke_ref(key)? {
+                Stroke::BitmapImage(bitmap) => Some((bitmap_outline(bitmap, area), vec![key])),
+                _ => None,
+            });
+        bitmap.unwrap_or_default()
     } else {
-        geometry_fit::recognize_ink(&ink)
+        (geometry_fit::recognize_ink(&ink), originals.clone())
     };
-    let Fit::Certain(figure) = shapes else {
-        return vec![];
-    };
+    match fit {
+        Fit::Certain(figure) => {
+            commit(figure, &originals, &style, view.store, view.camera, flags).unwrap_or_default()
+        }
+        Fit::Candidates(figures) => {
+            let input = inputs
+                .into_iter()
+                .filter_map(|key| Some((key, view.store.get_stroke_arc(key)?)))
+                .collect();
+            *pending = Some(GeometryChoices {
+                input,
+                originals,
+                figures,
+                style,
+            });
+            vec![]
+        }
+        Fit::None => vec![],
+    }
+}
+
+fn commit(
+    figure: Figure,
+    originals: &[StrokeKey],
+    style: &Style,
+    store: &mut StrokeStore,
+    camera: &Camera,
+    flags: &mut WidgetFlags,
+) -> anyhow::Result<Vec<StrokeKey>> {
     let (kind, pts, angle, variant) = match figure {
         Figure::School { kind, pts, variant } => (kind, pts, 0., variant),
         Figure::Line(v) => ("line", v.to_vec(), 0., 0),
@@ -159,29 +242,24 @@ pub(super) fn convert(
         ),
     };
     let pts: Vec<_> = pts.into_iter().map(Vector2::from_array).collect();
-    let Ok(shapes) = crate::classroom_document::component_shapes(kind, &pts, angle, variant) else {
-        return vec![];
-    };
-    view.store.set_trashed_keys(&originals, true);
+    let shapes = crate::classroom_document::component_shapes(kind, &pts, angle, variant)?;
+    store.set_trashed_keys(originals, true);
     let keys = shapes
         .into_iter()
         .map(|shape| {
-            let key = view.store.insert_stroke(
+            let key = store.insert_stroke(
                 Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())),
                 None,
             );
-            view.store.set_selected(key, true);
-            view.store.regenerate_rendering_for_stroke(
-                key,
-                view.camera.viewport(),
-                view.camera.image_scale(),
-            );
+            store.set_selected(key, true);
+            store.regenerate_rendering_for_stroke(key, camera.viewport(), camera.image_scale());
             key
         })
         .collect();
-    *flags |= view.store.record(Instant::now());
+    *flags |= store.record(Instant::now());
     flags.store_modified = true;
-    keys
+    flags.deselect_color_setters = true;
+    Ok(keys)
 }
 
 /// Existing native shapes use the same handles after a save and reopen.
@@ -294,6 +372,53 @@ mod tests {
 
     fn frame() -> Aabb {
         Aabb::new_positive(Vector2::new(8., 8.), Vector2::new(180., 160.))
+    }
+
+    #[test]
+    fn ambiguous_native_frame_offers_choices_before_replacing_ink() {
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let path = PenPath::try_from_elements((0..=128).map(|n| {
+            let a = std::f64::consts::TAU * f64::from(n) / 128.;
+            let (sin, cos) = a.sin_cos();
+            let xy = Vector2::new(100. * cos, 89. * sin);
+            let (tilt_sin, tilt_cos) = 0.28_f64.sin_cos();
+            Element::new(
+                Vector2::new(
+                    400. + xy.x * tilt_cos - xy.y * tilt_sin,
+                    220. + xy.x * tilt_sin + xy.y * tilt_cos,
+                ),
+                0.6,
+            )
+        }))
+        .unwrap();
+        let ink = engine.store.insert_stroke(
+            Stroke::BrushStroke(BrushStroke::from_penpath(path, Style::default())),
+            None,
+        );
+        let _ = engine.record(Instant::now());
+        let area = Aabb::new_positive(Vector2::new(270., 100.), Vector2::new(530., 340.));
+        assert!(select_figure(&mut engine, area).is_empty());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+        let choices = engine
+            .take_classroom_geometry_choices()
+            .expect("native candidates");
+        let circle = choices
+            .figures()
+            .iter()
+            .position(|figure| matches!(figure, Figure::Oval { radii, .. } if radii[0] == radii[1]))
+            .expect("circle candidate");
+        let _ = engine
+            .apply_classroom_geometry_choice(choices, circle)
+            .unwrap();
+        let keys = engine.store.stroke_keys_as_rendered();
+        assert_eq!(keys.len(), 1);
+        assert!(
+            matches!(engine.store.get_stroke_ref(keys[0]), Some(Stroke::ShapeStroke(s))
+            if matches!(&s.shape, Shape::Ellipse(e) if e.radii.x == e.radii.y))
+        );
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
     }
 
     #[test]

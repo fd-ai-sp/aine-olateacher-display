@@ -1,5 +1,16 @@
 // Modules
 mod actions;
+#[cfg(windows)]
+mod classroom;
+#[cfg(windows)]
+mod classroom_cloud;
+#[cfg(windows)]
+mod classroom_login;
+
+#[cfg(windows)]
+pub(crate) fn finish_classroom() {
+    classroom_cloud::clear_downloads(None);
+}
 mod appsettings;
 mod imp;
 
@@ -264,6 +275,8 @@ impl RnAppWindow {
         imp.overlays.get().init(self);
         imp.sidebar.get().init(self);
         imp.main_header.get().init(self);
+        #[cfg(windows)]
+        classroom::init(self);
 
         // actions and settings AFTER widget inits
         self.setup_icon_theme();
@@ -388,6 +401,10 @@ impl RnAppWindow {
         }
         if let Some(enable_text_input) = widget_flags.enable_text_input {
             canvas.enable_text_input(enable_text_input);
+        }
+        #[cfg(windows)]
+        if widget_flags.redraw {
+            classroom::show_geometry_choices(self, canvas);
         }
     }
 
@@ -619,7 +636,9 @@ impl RnAppWindow {
                 .remove_css_class("unsaved_changes");
         }
 
-        self.main_header().main_title().set_title(&format!("欧拉白板 · {title}"));
+        self.main_header()
+            .main_title()
+            .set_title(&format!("欧拉白板 · {title}"));
         self.main_header().main_title().set_subtitle(&subtitle);
     }
 

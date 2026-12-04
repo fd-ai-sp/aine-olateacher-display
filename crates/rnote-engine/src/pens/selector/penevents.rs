@@ -451,6 +451,7 @@ impl Selector {
                                 Aabb::new_positive(first.pos, element.pos),
                                 engine_view,
                                 &mut widget_flags,
+                                &mut self.geometry_choices,
                             )
                         })
                         .unwrap_or_default(),

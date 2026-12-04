@@ -1,0 +1,525 @@
+use crate::{RnAppWindow, utils::atomic_save_to_file_future};
+use adw::prelude::*;
+use anyhow::{Context, Result, bail, ensure};
+use classroom_link::{CloudDrive, DriveFile};
+use futures::{StreamExt, channel::mpsc};
+use gtk4::{self as gtk, gdk, glib};
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    io::Cursor,
+    path::Path,
+    rc::Rc,
+    sync::{Mutex, OnceLock},
+};
+use tempfile::TempDir;
+
+static DRIVE: OnceLock<CloudDrive> = OnceLock::new();
+static DOWNLOADS: Mutex<Option<(String, TempDir)>> = Mutex::new(None);
+
+fn cloud() -> &'static CloudDrive {
+    DRIVE.get_or_init(|| {
+        #[cfg(debug_assertions)]
+        if let Ok(address) = std::env::var("OLA_WHITEBOARD_TEST_ORIGIN")
+            && address.starts_with("http://127.0.0.1:")
+            && let Ok(drive) = CloudDrive::new(&address)
+        {
+            return drive;
+        }
+        CloudDrive::production()
+    })
+}
+
+pub(super) async fn call(action: &'static str, args: Value) -> Result<Value> {
+    blocking::unblock(move || cloud().call(action, &args)).await
+}
+
+pub(super) fn clear_downloads(binding: Option<&str>) {
+    let mut downloads = DOWNLOADS.lock().unwrap();
+    if binding.is_none_or(|id| downloads.as_ref().is_some_and(|(current, _)| current == id)) {
+        *downloads = None;
+    }
+}
+
+pub(super) fn panel<W: IsA<gtk::Window>>(
+    parent: &W,
+    title: &str,
+    width: i32,
+    height: i32,
+) -> (gtk::Window, gtk::Box) {
+    let dialog = gtk::Window::builder()
+        .title(title)
+        .transient_for(parent)
+        .modal(true)
+        .default_width(width)
+        .default_height(height)
+        .build();
+    dialog.add_css_class("ola-panel");
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 9);
+    body.set_margin_top(12);
+    body.set_margin_bottom(12);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    dialog.set_child(Some(&body));
+    dialog.present();
+    (dialog, body)
+}
+
+pub(super) fn status_label(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_wrap(true);
+    label.set_xalign(0.);
+    label
+}
+
+fn verify_binding(binding: &str) -> Result<()> {
+    let current = cloud().call("cloudStatus", &Value::Null)?;
+    ensure!(
+        current["binding"] == binding,
+        "课堂账号已变动，请重新打开云盘"
+    );
+    Ok(())
+}
+
+pub(super) fn show_drive(window: &RnAppWindow) {
+    let window = window.downgrade();
+    glib::spawn_future_local(async move {
+        let result = call("cloudStatus", Value::Null).await;
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        match result {
+            Ok(account) => {
+                if let Some(binding) = account["binding"].as_str() {
+                    let board_owner = account["name"].as_str().unwrap_or("当前老师");
+                    drive_panel(&window, binding.to_owned(), board_owner).await;
+                } else {
+                    super::classroom_login::show_connection(&window);
+                }
+            }
+            Err(error) => {
+                window.overlays().dispatch_toast_error(&error.to_string());
+            }
+        }
+    });
+}
+
+#[derive(Clone)]
+struct Node {
+    id: String,
+    name: String,
+    mime: String,
+}
+
+impl Node {
+    fn from_row(row: &Value) -> Option<Self> {
+        Some(Self {
+            id: row["id"].as_str()?.into(),
+            name: row["name"].as_str()?.into(),
+            mime: row["mime"].as_str().unwrap_or_default().into(),
+        })
+    }
+}
+
+#[derive(Clone)]
+enum Action {
+    Refresh,
+    Folder(Node),
+    Parent,
+    Open(Node),
+    Insert(Node),
+    Download(Node),
+    Save(bool),
+    Close,
+}
+
+fn action_button(label: &str, tx: &mpsc::UnboundedSender<Action>, action: Action) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    let tx = tx.clone();
+    button.connect_clicked(move |_| {
+        let _ = tx.unbounded_send(action.clone());
+    });
+    button
+}
+
+async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
+    let (dialog, body) = panel(window, "我的云盘", 680, 540);
+    let (tx, mut rx) = mpsc::unbounded();
+    let closed = Rc::new(Cell::new(false));
+    dialog.connect_close_request({
+        let closed = closed.clone();
+        let tx = tx.clone();
+        move |_| {
+            closed.set(true);
+            let _ = tx.unbounded_send(Action::Close);
+            glib::Propagation::Proceed
+        }
+    });
+
+    let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let parent = action_button("上一级", &tx, Action::Parent);
+    let refresh = action_button("刷新", &tx, Action::Refresh);
+    let location = status_label("");
+    location.set_hexpand(true);
+    navigation.append(&parent);
+    navigation.append(&location);
+    navigation.append(&refresh);
+    body.append(&status_label(owner));
+    body.append(&navigation);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    body.append(
+        &gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&list)
+            .build(),
+    );
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.append(&action_button("另存板书到本目录", &tx, Action::Save(false)));
+    footer.append(&action_button(
+        "另存板书到默认目录",
+        &tx,
+        Action::Save(true),
+    ));
+    body.append(&footer);
+    let status = status_label("");
+    body.append(&status);
+
+    let mut folders: Vec<Node> = vec![];
+    let _ = tx.unbounded_send(Action::Refresh);
+    while let Some(action) = rx.next().await {
+        if closed.get() || matches!(action, Action::Close) {
+            break;
+        }
+        navigation.set_sensitive(false);
+        list.set_sensitive(false);
+        footer.set_sensitive(false);
+        status.set_text("正在处理…");
+
+        let outcome: Result<()> = async {
+            match action {
+                Action::Refresh | Action::Folder(_) | Action::Parent => {
+                    let mut path = folders.clone();
+                    match action {
+                        Action::Folder(folder) => path.push(folder),
+                        Action::Parent => {
+                            path.pop();
+                        }
+                        _ => (),
+                    }
+                    let folder = path.last().map_or("", |node| node.id.as_str());
+                    let listing =
+                        call("cloudList", json!({ "binding":binding, "parentId":folder })).await?;
+                    if closed.get() {
+                        return Ok(());
+                    }
+                    folders = path;
+                    while let Some(row) = list.first_child() {
+                        list.remove(&row);
+                    }
+                    let rows = listing.as_array().context("云盘目录响应无效")?;
+                    for row in rows {
+                        let Some(node) = Node::from_row(row) else {
+                            continue;
+                        };
+                        let title = status_label(&node.name);
+                        title.set_hexpand(true);
+                        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                        line.set_margin_top(7);
+                        line.set_margin_bottom(7);
+                        line.set_margin_start(9);
+                        line.set_margin_end(9);
+                        line.append(&title);
+                        if row["nodeType"] == "folder" {
+                            line.append(&action_button("进入", &tx, Action::Folder(node)));
+                        } else {
+                            line.append(&action_button("打开", &tx, Action::Open(node.clone())));
+                            if image_file(&node.mime, &extension(&node.name)) {
+                                line.append(&action_button(
+                                    "插入白板",
+                                    &tx,
+                                    Action::Insert(node.clone()),
+                                ));
+                            }
+                            line.append(&action_button("下载", &tx, Action::Download(node)));
+                        }
+                        list.append(&line);
+                    }
+                    let display = std::iter::once("我的云盘")
+                        .chain(folders.iter().map(|node| node.name.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    location.set_text(&display);
+                    parent.set_sensitive(!folders.is_empty());
+                    status.set_text(if rows.is_empty() {
+                        "此目录暂无资料"
+                    } else {
+                        ""
+                    });
+                }
+                Action::Open(ref node) | Action::Insert(ref node) | Action::Download(ref node) => {
+                    let id = node.id.clone();
+                    let account = binding.clone();
+                    let file = blocking::unblock(move || {
+                        let file = cloud().read(&id, &account)?;
+                        if image_file(&file.mime, &extension(&file.name))
+                            && extension(&file.name) != "svg"
+                        {
+                            let reader = image::ImageReader::new(Cursor::new(&file.bytes))
+                                .with_guessed_format()?;
+                            let (w, h) = reader.into_dimensions()?;
+                            ensure!(u64::from(w) * u64::from(h) <= 32_000_000, "图片尺寸过大");
+                        }
+                        Ok::<_, anyhow::Error>(file)
+                    })
+                    .await?;
+                    if closed.get() {
+                        return Ok(());
+                    }
+                    match &action {
+                        Action::Download(_) => {
+                            download(&dialog, &binding, file).await?;
+                            status.set_text("");
+                        }
+                        Action::Insert(_) => {
+                            let canvas = window.active_tab_canvas().context("请先打开板书")?;
+                            let ext = extension(&file.name);
+                            if ext == "svg" || file.mime == "image/svg+xml" {
+                                canvas
+                                    .load_in_vectorimage_bytes(
+                                        file.bytes,
+                                        None,
+                                        window.respect_borders(),
+                                    )
+                                    .await?;
+                            } else {
+                                canvas
+                                    .load_in_bitmapimage_bytes(
+                                        file.bytes,
+                                        None,
+                                        window.respect_borders(),
+                                    )
+                                    .await?;
+                            }
+                            dialog.close();
+                        }
+                        _ => {
+                            if open_file(window, &dialog, &binding, file).await? {
+                                dialog.close();
+                            }
+                            status.set_text("");
+                        }
+                    }
+                }
+                Action::Save(default_folder) => {
+                    let parent = if default_folder {
+                        None
+                    } else {
+                        Some(
+                            folders
+                                .last()
+                                .map(|node| node.id.clone())
+                                .unwrap_or_default(),
+                        )
+                    };
+                    if save_board(window, &dialog, &binding, parent).await? {
+                        window
+                            .overlays()
+                            .dispatch_toast_text("板书已另存到云盘", None);
+                        let _ = tx.unbounded_send(Action::Refresh);
+                    }
+                    status.set_text("");
+                }
+                Action::Close => {}
+            }
+            Ok(())
+        }
+        .await;
+        if closed.get() {
+            break;
+        }
+        if let Err(error) = outcome {
+            status.set_text(&error.to_string());
+        }
+        navigation.set_sensitive(true);
+        list.set_sensitive(true);
+        footer.set_sensitive(true);
+    }
+}
+
+fn extension(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn image_file(mime: &str, ext: &str) -> bool {
+    mime.starts_with("image/")
+        || matches!(ext, "png" | "jpg" | "jpeg" | "svg" | "webp" | "gif" | "bmp")
+}
+
+async fn download(dialog: &gtk::Window, binding: &str, file: DriveFile) -> Result<()> {
+    let name = Path::new(&file.name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("资料");
+    let chooser = gtk::FileDialog::builder()
+        .title("下载云盘资料")
+        .initial_name(name)
+        .build();
+    if let Ok(destination) = chooser.save_future(Some(dialog)).await {
+        let account = binding.to_owned();
+        blocking::unblock(move || verify_binding(&account)).await?;
+        let path = destination.path().context("请选择本地保存位置")?;
+        atomic_save_to_file_future(path, file.bytes).await?;
+    }
+    Ok(())
+}
+
+async fn save_board(
+    window: &RnAppWindow,
+    parent: &gtk::Window,
+    binding: &str,
+    folder: Option<String>,
+) -> Result<bool> {
+    let canvas = window.active_tab_canvas().context("请先打开板书")?;
+    ensure!(!canvas.empty(), "请先写入或打开板书");
+    let name = gtk::Entry::builder()
+        .placeholder_text("文件名")
+        .activates_default(true)
+        .max_length(160)
+        .build();
+    name.set_text("随堂板书");
+    let dialog = adw::AlertDialog::new(Some("另存板书到云盘"), None);
+    dialog.set_extra_child(Some(&name));
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("save", "保存");
+    dialog.set_close_response("cancel");
+    dialog.set_default_response(Some("save"));
+    if dialog.choose_future(Some(parent)).await.as_str() != "save" {
+        return Ok(false);
+    }
+    let typed = name.text().trim().to_owned();
+    ensure!(!typed.is_empty(), "请输入文件名");
+    let name = if extension(&typed) == "rnote" {
+        typed
+    } else {
+        format!("{typed}.rnote")
+    };
+    let receiver = canvas.engine_ref().save_as_rnote_bytes(name.clone());
+    let bytes = receiver.await??;
+    let binding = binding.to_owned();
+    blocking::unblock(move || cloud().save_board(&binding, &name, folder.as_deref(), &bytes))
+        .await?;
+    Ok(true)
+}
+
+/// Return true when the document is visible outside the current cloud dialog.
+async fn open_file(
+    window: &RnAppWindow,
+    parent: &gtk::Window,
+    binding: &str,
+    file: DriveFile,
+) -> Result<bool> {
+    let ext = extension(&file.name);
+    if ext == "rnote" {
+        let tab = window.new_canvas_wrapper();
+        let canvas = tab.canvas();
+        let flags = canvas
+            .load_in_rnote_bytes(file.bytes, Option::<&Path>::None)
+            .await?;
+        let account = binding.to_owned();
+        blocking::unblock(move || verify_binding(&account)).await?;
+        window.append_wrapper_new_tab(&tab);
+        window.handle_widget_flags(flags, &canvas);
+        return Ok(true);
+    }
+    if image_file(&file.mime, &ext) {
+        let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(file.bytes))?;
+        let (_, body) = panel(parent, &file.name, 700, 550);
+        let picture = gtk::Picture::for_paintable(&texture);
+        picture.set_can_shrink(true);
+        picture.set_vexpand(true);
+        body.append(&picture);
+        return Ok(false);
+    }
+    if file.mime.starts_with("text/html") || matches!(ext.as_str(), "htm" | "html") {
+        // Reuse the sandbox and document policy of the previous classroom preview.
+        // The system viewer receives a self-contained wrapper, never the raw HTML.
+        let contents = sandboxed_html(&file.bytes);
+        open_external(binding, "html".to_owned(), contents).await?;
+        return Ok(true);
+    }
+    if file.mime.starts_with("text/") || matches!(ext.as_str(), "txt" | "md" | "csv") {
+        let (_, body) = panel(parent, &file.name, 700, 520);
+        let view = gtk::TextView::builder()
+            .editable(false)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .build();
+        view.buffer()
+            .set_text(&String::from_utf8_lossy(&file.bytes));
+        body.append(
+            &gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .child(&view)
+                .build(),
+        );
+        return Ok(false);
+    }
+    let ext = match ext.as_str() {
+        "pdf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "odp" | "ods"
+        | "mp3" | "mp4" | "wav" | "webm" => ext,
+        _ if file.mime == "application/pdf" => "pdf".into(),
+        _ => bail!("此格式可用「下载」保存原件"),
+    };
+    open_external(binding, ext, file.bytes).await?;
+    Ok(true)
+}
+
+fn sandboxed_html(bytes: &[u8]) -> Vec<u8> {
+    let html = String::from_utf8_lossy(bytes);
+    let frame = format!(
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">{html}"#
+    );
+    let attribute = frame
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>欧拉白板 · 资料预览</title><iframe sandbox title="教学资料" style="border:0;width:100%;height:96vh" srcdoc="{attribute}"></iframe>"#
+    ).into_bytes()
+}
+
+async fn open_external(binding: &str, ext: String, bytes: Vec<u8>) -> Result<()> {
+    let account = binding.to_owned();
+    blocking::unblock(move || -> Result<()> {
+        verify_binding(&account)?;
+        let mut downloads = DOWNLOADS.lock().unwrap();
+        if downloads
+            .as_ref()
+            .is_none_or(|(current, _)| current != &account)
+        {
+            *downloads = Some((
+                account,
+                tempfile::Builder::new()
+                    .prefix("OlaWhiteboard-")
+                    .tempdir()?,
+            ));
+        }
+        let directory = &downloads.as_ref().context("无法获取临时目录")?.1;
+        let path = directory
+            .path()
+            .join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
+        std::fs::write(&path, bytes)?;
+        open::that(path).context("无法打开资料，请检查系统查看器")?;
+        Ok(())
+    })
+    .await
+}

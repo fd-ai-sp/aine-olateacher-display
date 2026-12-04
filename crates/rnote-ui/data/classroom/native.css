@@ -1,0 +1,41 @@
+.ola-editor .ola-header {
+  background-color: #fffefa;
+  color: #20342d;
+  border-bottom: 1px solid #d6dfd6;
+  min-height: 48px;
+}
+.ola-header .ola-actions button {
+  border-radius: 10px;
+  min-height: 34px;
+  padding: 2px 9px;
+  color: #215b41;
+}
+.ola-header .ola-actions button:hover {
+  background-color: #e3f2e9;
+}
+.ola-header .ola-actions button.ola-library {
+  background-color: #eef5ec;
+  border: 1px solid #c3d8c6;
+}
+.ola-header .ola-actions button.ola-library:hover {
+  background-color: #dceee2;
+}
+.ola-editor .overlay_toolbar {
+  border: 1px solid #d6dfd6;
+  border-radius: 12px;
+  background-color: #fffefa;
+  color: #20342d;
+}
+.ola-editor .overlay_toolbar button:checked {
+  background-color: #126650;
+  color: #fffefa;
+}
+.ola-editor .overlay_toolbar button.ola-fit:not(:checked) {
+  background-color: #e3f2e9;
+  color: #126650;
+  border-radius: 10px;
+}
+.ola-panel {
+  background-color: #fffefa;
+  color: #20342d;
+}

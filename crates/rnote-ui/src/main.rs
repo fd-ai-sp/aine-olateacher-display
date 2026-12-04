@@ -11,8 +11,6 @@ pub(crate) mod boxed;
 pub(crate) mod canvas;
 pub(crate) mod canvasmenu;
 pub(crate) mod canvaswrapper;
-#[cfg(windows)]
-mod classroom_shell;
 pub(crate) mod colorpicker;
 pub(crate) mod config;
 pub(crate) mod contextmenu;
@@ -81,27 +79,11 @@ fn main() -> glib::ExitCode {
         eprintln!("failed to setup gresources, Err: {e:?}");
     }
 
-    #[cfg(windows)]
-    {
-        let mut args = std::env::args_os().skip(1);
-        match (args.next(), args.next()) {
-            (None, None) => return classroom_shell::run(None),
-            (Some(arg), None) => {
-                let path = std::path::PathBuf::from(arg);
-                if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("rnote"))
-                    && rnote_engine::classroom_document::is_classroom_file(&path)
-                {
-                    return classroom_shell::run(Some(path));
-                }
-            }
-            _ => {}
-        }
-    }
-
     let app = RnApp::new();
-    app.run()
+    let status = app.run();
+    #[cfg(windows)]
+    appwindow::finish_classroom();
+    status
 }
 
 fn setup_tracing() -> anyhow::Result<()> {

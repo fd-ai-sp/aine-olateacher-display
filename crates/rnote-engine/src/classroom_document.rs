@@ -387,6 +387,103 @@ pub(crate) fn component_shapes(
     Ok(vec![shape])
 }
 
+/// Add the component as native shapes in a single undoable insertion.
+impl Engine {
+    pub fn insert_classroom_component(
+        &mut self,
+        key: &str,
+        center: Vector2,
+        width: f64,
+    ) -> Result<crate::WidgetFlags> {
+        let point = |x: f64, y: f64| center + Vector2::new(x, y) * width;
+        let frame = |aspect: f64| {
+            let y = 0.5 / aspect;
+            vec![
+                point(-0.5, -y),
+                point(0.5, -y),
+                point(0.5, y),
+                point(-0.5, y),
+            ]
+        };
+        let (kind, points) = match key {
+            "line" | "arrow" => (key, vec![point(-0.5, 0.25), point(0.5, -0.25)]),
+            "rect" => (key, frame(1.6)),
+            "square" => ("rect", frame(1.)),
+            "circle" => (key, vec![center, point(0.5, 0.5)]),
+            "ellipse" => (key, vec![center, point(0.5, 0.3)]),
+            "triangle" => (
+                key,
+                vec![point(0., -0.4), point(0.5, 0.35), point(-0.5, 0.35)],
+            ),
+            "polyline" => (
+                key,
+                vec![
+                    point(-0.5, 0.3),
+                    point(-0.2, -0.2),
+                    point(0.2, 0.2),
+                    point(0.5, -0.3),
+                ],
+            ),
+            "polygon" => (
+                key,
+                vec![
+                    point(-0.5, 0.),
+                    point(-0.2, -0.35),
+                    point(0.25, -0.3),
+                    point(0.5, 0.1),
+                    point(0., 0.35),
+                ],
+            ),
+            "foci_ellipse" => (key, vec![point(-0.3, 0.), point(0.3, 0.), point(0., -0.32)]),
+            "quadbez" => (
+                key,
+                vec![point(-0.5, 0.3), point(-0.1, -0.45), point(0.5, 0.2)],
+            ),
+            "cubbez" => (
+                key,
+                vec![
+                    point(-0.5, 0.25),
+                    point(-0.2, -0.5),
+                    point(0.2, 0.5),
+                    point(0.5, -0.25),
+                ],
+            ),
+            _ if FRAMES.contains_key(key) => (key, frame(100. / 64.)),
+            _ => {
+                let template = school::get(key).context("找不到课堂组件")?;
+                let points = if template.form == school::Form::Polygon {
+                    let polygon = &template.variants[0][0];
+                    let end = polygon.len() - usize::from(polygon.first() == polygon.last());
+                    polygon[..end]
+                        .iter()
+                        .map(|p| point(p[0] - 0.5, (p[1] - 0.5) / template.aspect))
+                        .collect()
+                } else {
+                    frame(template.aspect)
+                };
+                (key, points)
+            }
+        };
+        let shapes = component_shapes(kind, &points, 0., 0)?;
+        let style = {
+            let mut config = self.config.write();
+            let shaper = &mut config.pens_config.shaper_config;
+            shaper.new_style_seeds();
+            shaper.gen_style_for_current_options()
+        };
+        let strokes = shapes
+            .into_iter()
+            .map(|shape| {
+                (
+                    Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())),
+                    None,
+                )
+            })
+            .collect();
+        Ok(self.import_generated_content(strokes, false))
+    }
+}
+
 fn strokes(item: &Item, top: f64, image: &impl Fn(&str) -> Result<Vec<u8>>) -> Result<Vec<Stroke>> {
     let pts: Vec<_> = item
         .pts

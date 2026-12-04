@@ -273,3 +273,67 @@ fn malformed_component_cannot_replace_a_saved_board() {
         assert_eq!(open(&file).unwrap().0, valid);
     }
 }
+
+#[test]
+fn old_classroom_board_can_be_edited_and_resaved_by_the_native_editor() {
+    let scene = serde_json::json!({"page":1,"pages":[{"items":[]},{"items":[
+        {"id":1,"type":"shape","kind":"triangle","color":"#2e4438",
+         "pts":[{"x":100,"y":23},{"x":40,"y":90},{"x":160,"y":90}]},
+        {"id":2,"type":"text","text":"原有板书","color":"#123456",
+         "pts":[{"x":9,"y":140},{"x":290,"y":188}]}
+    ]}]});
+    let bytes = encode(&scene, &[None, None], &|_| anyhow::bail!("no bitmap")).unwrap();
+    let snapshot =
+        futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(bytes)).unwrap();
+    let mut editor = Engine::default();
+    let _ = editor.load_snapshot(snapshot);
+    let _ = editor.insert_text(
+        "原生编辑后".to_owned(),
+        Some(Vector2::new(120., HEIGHT + 240.)),
+    );
+    let bytes = futures::executor::block_on(editor.save_as_rnote_bytes("复验.rnote".to_owned()))
+        .unwrap()
+        .unwrap();
+    let reopened =
+        futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(bytes)).unwrap();
+    let objects: Vec<_> = reopened
+        .stroke_components
+        .values()
+        .map(|s| s.as_ref())
+        .collect();
+    assert!(objects.iter().any(|s| matches!(s, Stroke::ShapeStroke(_))));
+    for text in ["原有板书", "原生编辑后"] {
+        assert!(
+            objects
+                .iter()
+                .any(|s| matches!(s, Stroke::TextStroke(s) if s.text == text))
+        );
+    }
+    assert_eq!(reopened.document.height, 2. * HEIGHT);
+}
+
+#[test]
+fn placing_native_catalog_components_preserves_geometry_and_undo() {
+    let mut editor = Engine::default();
+    let center = Vector2::new(120., 160.);
+    for (key, minimum) in [("triangle", 1), ("grid", 9), ("cubbez", 1), ("sphere", 1)] {
+        let _ = editor
+            .insert_classroom_component(key, center, 100.)
+            .unwrap();
+        let snapshot = editor.take_snapshot();
+        assert!(
+            snapshot
+                .stroke_components
+                .values()
+                .filter(|s| matches!(s.as_ref(), Stroke::ShapeStroke(_)))
+                .count()
+                >= minimum,
+            "{key}"
+        );
+        let _ = editor.undo(std::time::Instant::now());
+        assert!(
+            editor.take_snapshot().stroke_components.is_empty(),
+            "{key} should undo in one step"
+        );
+    }
+}

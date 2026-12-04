@@ -1,0 +1,345 @@
+use super::classroom_cloud::{call, clear_downloads, panel, show_drive, status_label};
+use crate::RnAppWindow;
+use adw::prelude::*;
+use anyhow::{Context, Result, ensure};
+use gtk4::{self as gtk, gdk, gdk_pixbuf, glib};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+pub(super) fn show_connection(window: &RnAppWindow) {
+    let (dialog, body) = panel(window, "课堂连接", 420, 410);
+    body.append(&status_label("正在读取课堂账号…"));
+    let window = window.downgrade();
+    glib::spawn_future_local(async move {
+        let account = call("cloudStatus", Value::Null).await;
+        let Some(window) = window.upgrade().filter(|_| dialog.is_visible()) else {
+            return;
+        };
+        if let Some(child) = body.first_child() {
+            body.remove(&child);
+        }
+        match account {
+            Ok(account) if account.is_null() => login(&window, &dialog, &body),
+            Ok(account) => show_account(&window, &dialog, &body, account),
+            Err(error) => body.append(&status_label(&error.to_string())),
+        }
+    });
+}
+
+fn show_account(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box, account: Value) {
+    let name = account["name"].as_str().unwrap_or("当前老师");
+    let platform = account["platform"].as_str().unwrap_or("");
+    let identity = status_label(name);
+    identity.add_css_class("title-2");
+    body.append(&identity);
+    if !platform.is_empty() {
+        body.append(&status_label(platform));
+    }
+    let drive = gtk::Button::with_label("打开我的云盘");
+    drive.add_css_class("suggested-action");
+    body.append(&drive);
+    drive.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        window,
+        move |_| {
+            dialog.close();
+            show_drive(&window);
+        }
+    ));
+    let logout = gtk::Button::with_label("退出当前账号");
+    body.append(&logout);
+    logout.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        window,
+        move |button| {
+            button.set_sensitive(false);
+            let binding = account["binding"].clone();
+            glib::spawn_future_local(async move {
+                match call("cloudLogout", json!({ "binding": binding })).await {
+                    Ok(_) => {
+                        clear_downloads(binding.as_str());
+                        dialog.close();
+                        window
+                            .overlays()
+                            .dispatch_toast_text("已退出课堂账号", None);
+                    }
+                    Err(error) => {
+                        window.overlays().dispatch_toast_error(&error.to_string());
+                        dialog.close();
+                    }
+                }
+            });
+        }
+    ));
+}
+
+struct LoginAttempt {
+    id: String,
+    closed: Cell<bool>,
+    ready: Cell<bool>,
+    finished: Cell<bool>,
+}
+
+fn login(window: &RnAppWindow, dialog: &gtk::Window, body: &gtk::Box) {
+    let attempt = Rc::new(LoginAttempt {
+        id: uuid::Uuid::new_v4().to_string(),
+        closed: Cell::new(false),
+        ready: Cell::new(false),
+        finished: Cell::new(false),
+    });
+    dialog.connect_close_request({
+        let attempt = attempt.clone();
+        move |_| {
+            attempt.closed.set(true);
+            if !attempt.finished.get() {
+                let id = attempt.id.clone();
+                glib::spawn_future_local(async move {
+                    let _ = call("cloudCancel", json!({ "requestId": id })).await;
+                });
+            }
+            glib::Propagation::Proceed
+        }
+    });
+
+    let stack = gtk::Stack::new();
+    let switcher = gtk::StackSwitcher::new();
+    switcher.set_stack(Some(&stack));
+    switcher.set_halign(gtk::Align::Center);
+    body.append(&switcher);
+    let qr = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let status = status_label("正在连接欧拉云端…");
+    qr.append(&status);
+    stack.add_titled(&qr, Some("qr"), "扫码登录");
+    stack.add_titled(&password_form(attempt.clone()), Some("user"), "用户名登录");
+    body.append(&stack);
+
+    let restart = gtk::Button::with_label("重新连接");
+    restart.connect_clicked(glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+            show_connection(&window);
+        }
+    ));
+    body.append(&restart);
+
+    let dialog = dialog.downgrade();
+    let window = window.downgrade();
+    glib::spawn_future_local(async move {
+        let result = call("cloudStart", json!({ "requestId": attempt.id })).await;
+        if attempt.closed.get() {
+            let _ = call("cloudCancel", json!({ "requestId": attempt.id })).await;
+            return;
+        }
+        let info = match result {
+            Ok(info) => info,
+            Err(error) => {
+                status.set_text(&error.to_string());
+                return;
+            }
+        };
+        attempt.ready.set(true);
+        status.set_text("请用欧拉老师扫一扫，确认登录白板。");
+        if let Ok(image) = qr_image(&info) {
+            qr.append(&image);
+        }
+        if let Some(url) = info["url"].as_str() {
+            let browser = gtk::LinkButton::with_label(url, "在授权页登录");
+            browser.set_halign(gtk::Align::Center);
+            qr.append(&browser);
+        }
+
+        let interval = info["interval"].as_u64().unwrap_or(2);
+        let deadline =
+            Instant::now() + Duration::from_secs(info["expiresIn"].as_u64().unwrap_or(300));
+        let mut delay = interval;
+        while !attempt.closed.get() && Instant::now() < deadline {
+            glib::timeout_future(Duration::from_secs(delay)).await;
+            if attempt.closed.get() {
+                return;
+            }
+            let outcome = call("cloudPoll", json!({ "requestId": attempt.id })).await;
+            if attempt.closed.get() {
+                return;
+            }
+            match outcome {
+                Ok(reply) if reply["status"] == "approved" => {
+                    attempt.finished.set(true);
+                    if let Some(dialog) = dialog.upgrade() {
+                        dialog.close();
+                    }
+                    if let Some(window) = window.upgrade() {
+                        window.overlays().dispatch_toast_text("白板已登录", None);
+                        show_connection(&window);
+                    }
+                    return;
+                }
+                Ok(reply) => {
+                    delay = if reply["status"] == "slow_down" {
+                        2 * interval
+                    } else {
+                        interval
+                    }
+                }
+                Err(error) => {
+                    attempt.ready.set(false);
+                    status.set_text(&error.to_string());
+                    return;
+                }
+            }
+        }
+        attempt.ready.set(false);
+        if !attempt.closed.get() {
+            status.set_text("登录请求已过期，请重新连接。");
+        }
+    });
+}
+
+fn qr_image(info: &Value) -> Result<gtk::Image> {
+    let size = info["size"].as_u64().context("二维码无尺寸")?;
+    let path = info["path"].as_str().context("二维码无内容")?;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="230" height="230" viewBox="0 0 {size} {size}"><rect width="{size}" height="{size}" fill="white"/><path fill="black" d="{path}"/></svg>"#
+    );
+    let loader = gdk_pixbuf::PixbufLoader::with_type("svg")?;
+    loader.write(svg.as_bytes())?;
+    loader.close()?;
+    let pixels = loader.pixbuf().context("无法读取二维码")?;
+    let png = pixels.save_to_bufferv("png", &[])?;
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))?;
+    let image = gtk::Image::from_paintable(Some(&texture));
+    image.set_pixel_size(230);
+    Ok(image)
+}
+
+fn password_form(attempt: Rc<LoginAttempt>) -> gtk::Box {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let username = gtk::Entry::builder()
+        .max_length(45)
+        .placeholder_text("用户名")
+        .build();
+    let password = gtk::PasswordEntry::builder()
+        .placeholder_text("密码")
+        .build();
+    let platforms = gtk::DropDown::from_strings(&[]);
+    platforms.set_visible(false);
+    let status = status_label("");
+    let submit = gtk::Button::with_label("登录");
+    submit.add_css_class("suggested-action");
+    body.append(&username);
+    body.append(&password);
+    body.append(&platforms);
+    body.append(&status);
+    body.append(&submit);
+
+    let discovered = Rc::new(RefCell::new(Vec::<Value>::new()));
+    username.connect_changed(glib::clone!(
+        #[weak]
+        platforms,
+        #[strong]
+        discovered,
+        move |_| {
+            discovered.borrow_mut().clear();
+            platforms.set_visible(false);
+        }
+    ));
+    submit.connect_clicked(glib::clone!(
+        #[weak]
+        username,
+        #[weak]
+        password,
+        #[weak]
+        platforms,
+        #[weak]
+        status,
+        move |button| {
+            if !attempt.ready.get() {
+                status.set_text("连接尚未就绪，请稍后重试或重新连接。");
+                return;
+            }
+            let user = username.text().trim().to_owned();
+            let secret = password.text().to_string();
+            if user.is_empty() || secret.is_empty() || secret.len() > 4096 {
+                status.set_text("请填写有效的用户名和密码。");
+                return;
+            }
+            let button = button.clone();
+            let attempt = attempt.clone();
+            let discovered = discovered.clone();
+            username.set_sensitive(false);
+            password.set_sensitive(false);
+            button.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let outcome: Result<()> = async {
+                    if discovered.borrow().is_empty() {
+                        let list = call(
+                            "cloudPlatforms",
+                            json!({ "requestId": attempt.id, "username": user }),
+                        )
+                        .await?;
+                        if attempt.closed.get() {
+                            return Ok(());
+                        }
+                        let choices = list.as_array().context("账号目录响应无效")?;
+                        ensure!(!choices.is_empty(), "请核对用户名和密码");
+                        let labels: Vec<_> = choices
+                            .iter()
+                            .map(|row| row["platformName"].as_str().unwrap_or("所属平台"))
+                            .collect();
+                        platforms.set_model(Some(&gtk::StringList::new(&labels)));
+                        discovered.replace(choices.clone());
+                        if choices.len() > 1 {
+                            platforms.set_visible(true);
+                            status.set_text("请选择所属平台，再点登录。");
+                            return Ok(());
+                        }
+                    }
+                    let choice = discovered
+                        .borrow()
+                        .get(platforms.selected() as usize)
+                        .cloned()
+                        .context("请选择所属平台")?;
+                    let reply = call("cloudAuthorize", json!({
+                        "requestId": attempt.id, "username": user, "password": secret,
+                        "loginDomainId": choice["loginDomainId"], "tenantId": choice["tenantId"],
+                        "platform": choice["platformName"],
+                    })).await?;
+                    if attempt.closed.get() {
+                        return Ok(());
+                    }
+                    password.set_text("");
+                    match reply["status"].as_str() {
+                        Some("approved") => status.set_text("正在确认授权…"),
+                        Some("passwordChangeRequired") => {
+                            status.set_text("请通过扫码页的授权链接修改初始密码。")
+                        }
+                        _ => anyhow::bail!("账号授权未完成，请重试"),
+                    }
+                    Ok(())
+                }
+                .await;
+                if attempt.closed.get() {
+                    return;
+                }
+                if let Err(error) = outcome {
+                    status.set_text(&error.to_string());
+                }
+                username.set_sensitive(true);
+                password.set_sensitive(true);
+                button.set_sensitive(true);
+            });
+        }
+    ));
+    body
+}

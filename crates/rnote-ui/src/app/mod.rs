@@ -61,8 +61,17 @@ mod imp {
         fn activate(&self) {
             self.parent_activate();
 
-            // init and show a new window
-            self.new_appwindow_init_show(None);
+            // Reopen the default board saved by the previous Windows classroom.
+            #[cfg(windows)]
+            let previous_board = {
+                let path = glib::user_data_dir()
+                    .join("OlaTeacherDisplay")
+                    .join("随堂板书.rnote");
+                path.is_file().then(|| gio::File::for_path(&path))
+            };
+            #[cfg(not(windows))]
+            let previous_board = None;
+            self.new_appwindow_init_show(previous_board);
         }
 
         fn open(&self, files: &[gio::File], hint: &str) {
@@ -191,10 +200,15 @@ impl Default for RnApp {
 
 impl RnApp {
     pub(crate) fn new() -> Self {
+        let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
+        if cfg!(windows) {
+            // A portable copy must not forward its file to another installation.
+            flags |= gio::ApplicationFlags::NON_UNIQUE;
+        }
         glib::Object::builder()
             .property("application-id", config::APP_ID)
             .property("resource-base-path", config::APP_IDPATH)
-            .property("flags", gio::ApplicationFlags::HANDLES_OPEN)
+            .property("flags", flags)
             .property("register-session", true)
             .build()
     }

@@ -7,13 +7,6 @@
 #define MyAppAssocExt ".rnote"
 #define MyAppAssocKey "OlaTeacher.Whiteboard.rnote"
 
-#ifndef FixedRuntime
-    #define FixedRuntime GetEnv("OLA_WEBVIEW2_FIXED_RUNTIME")
-#endif
-#if FixedRuntime == "" || !FileExists(AddBackslash(FixedRuntime) + "msedgewebview2.exe")
-    #error Supply the extracted x64 WebView2 Fixed Version runtime through FixedRuntime or OLA_WEBVIEW2_FIXED_RUNTIME.
-#endif
-
 #ifdef ClassroomPayload
     ; Compile the verified portable tree directly with ISCC /DClassroomPayload=<absolute directory>.
     #define MyAppVersion GetFileVersionString(AddBackslash(ClassroomPayload) + "bin\" + MyAppExeName)
@@ -93,11 +86,7 @@ Name: "desktopicon"; Description: "{cm:OlaDesktopShortcut}"; GroupDescription: "
     Name: "addtopath"; Description: "{cm:OlaCommandPath}"; Flags: checkedonce
 #endif
 
-[Dirs]
-Name: "{app}\bin\WebView2"; AfterInstall: GrantBrowserReadAccess
-
 [Files]
-Source: "{#FixedRuntime}\*"; DestDir: "{app}\bin\WebView2"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifdef ClassroomPayload
 Source: "{#ClassroomPayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #else
@@ -115,7 +104,7 @@ Source: "{#build_environment_path}\bin\gdbus.exe"; DestDir: "{app}\bin\"; Flags:
 Source: "{#build_environment_path}\share\icons\hicolor\*"; DestDir: "{app}\share\icons\hicolor"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#build_environment_path}\share\icons\Adwaita\*"; DestDir: "{app}\share\icons\Adwaita"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#meson_source_root}\crates\rnote-ui\data\classroom\ola.svg"; DestDir: "{app}\share\icons\hicolor\scalable\apps"; Flags: ignoreversion
-Source: "{#meson_source_root}\crates\rnote-ui\data\classroom\LUCIDE-LICENSE"; DestDir: "{app}\share\licenses"; Flags: ignoreversion
+Source: "{#meson_source_root}\crates\rnote-ui\data\classroom\QRCODEGEN-LICENSE"; DestDir: "{app}\share\licenses"; Flags: ignoreversion
 Source: "{#meson_source_root}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#meson_source_root}\AUTHORS"; DestDir: "{app}"; Flags: ignoreversion
 ; Locale
@@ -155,19 +144,6 @@ Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\bin\{#MyAppExeName}"; Tasks
 Filename: "{app}\bin\{#MyAppExeName}"; Description: "{cm:OlaStart}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-{ Grant sandboxed renderers read/execute on the private runtime before its files are installed. }
-procedure GrantBrowserReadAccess;
-var
-    ResultCode: Integer;
-    Args: String;
-begin
-    Args := '"' + ExpandConstant('{app}\bin\WebView2') +
-        '" /grant "*S-1-15-2-1:(OI)(CI)(RX)" "*S-1-15-2-2:(OI)(CI)(RX)"';
-    if not Exec(ExpandConstant('{sys}\icacls.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
-        or (ResultCode <> 0) then
-        RaiseException('无法授予浏览器运行时读取权限，请选择当前用户可写的本地安装目录。');
-end;
-
 #if Defined(MyAppCliExeName)
     procedure EnvAddPath(Path: string);
     var

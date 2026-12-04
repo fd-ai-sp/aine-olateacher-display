@@ -93,25 +93,6 @@ jobs:
           path: _mesonbuild/${{ steps.packages.outputs.portable }}
           if-no-files-found: error
 
-      - name: Prepare the offline x64 WebView2 runtime
-        shell: pwsh
-        run: |
-          $runtimeName = 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64'
-          $cab = Join-Path $env:RUNNER_TEMP "$runtimeName.cab"
-          $runtimeRoot = Join-Path $env:RUNNER_TEMP 'whiteboard-webview2'
-          $uri = "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/4fe269a2-de5a-488b-b6a0-9d9a42d641b8/$runtimeName.cab"
-          Invoke-WebRequest -Uri $uri -OutFile $cab
-          if ((Get-FileHash $cab).Hash -ne 'A7D41BC8B51F5594130113C8E218742A2762FBC74C4EE4C2A4E59B9EC172AFF5') {
-            throw 'The WebView2 CAB did not match its pinned SHA-256.'
-          }
-          New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
-          & "$env:SystemRoot/System32/expand.exe" $cab '-F:*' $runtimeRoot | Out-Null
-          $runtime = Join-Path $runtimeRoot $runtimeName
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$runtime/msedgewebview2.exe")) {
-            throw 'Could not expand the fixed WebView2 runtime.'
-          }
-          "OLA_WEBVIEW2_FIXED_RUNTIME=$runtime" >> $env:GITHUB_ENV
-
       - name: Build installer
         run: just ci=true build-win-installer
 

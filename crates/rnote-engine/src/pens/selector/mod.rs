@@ -1,7 +1,7 @@
 // Modules
 mod classroom;
 pub mod geometry_fit;
-pub use classroom::bitmap_outline;
+pub use classroom::{GeometryChoices, bitmap_outline};
 mod penevents;
 
 // Imports
@@ -87,6 +87,7 @@ impl Default for SelectorState {
 #[derive(Clone, Debug)]
 pub struct Selector {
     pub(super) state: SelectorState,
+    geometry_choices: Option<GeometryChoices>,
     pos: Option<Vector2>,
 }
 
@@ -94,6 +95,7 @@ impl Default for Selector {
     fn default() -> Self {
         Self {
             state: Default::default(),
+            geometry_choices: None,
             pos: None,
         }
     }
@@ -105,6 +107,7 @@ impl PenBehaviour for Selector {
     }
 
     fn deinit(&mut self) -> WidgetFlags {
+        self.geometry_choices = None;
         WidgetFlags::default()
     }
 

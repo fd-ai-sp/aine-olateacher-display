@@ -19,13 +19,16 @@ class CurrentUserSetup(unittest.TestCase):
         self.assertNotIn("PrivilegesRequiredOverridesAllowed", self.setup)
         self.assertEqual(self.setup["DefaultDirName"], r"{localappdata}\Programs\OlaWhiteboard")
 
-    def test_setup_includes_the_whole_private_browser_under_its_app_directory(self):
-        entries = self.script.split("[Files]", 1)[1].split("[Registry]", 1)[0].splitlines()
-        browser = [line for line in entries if line.startswith('Source: "{#FixedRuntime}\\')]
-        self.assertEqual(len(browser), 1, "The installer must carry an offline WebView2 runtime")
-        self.assertIn(r'Source: "{#FixedRuntime}\*"', browser[0])
-        self.assertIn(r'DestDir: "{app}\bin\WebView2"', browser[0])
-        self.assertIn("recursesubdirs", browser[0])
+    def test_windows_packaging_uses_the_native_payload(self):
+        paths = [
+            "build-aux/rnote_inno.iss.in",
+            "build-aux/classroom_portable.nsi",
+            "build-aux/portable_classroom.py",
+            ".github/workflows/build_win_installer.yml",
+        ]
+        for path in paths:
+            recipe = (self.project / path).read_text(encoding="utf-8-sig")
+            self.assertNotRegex(recipe, r"(?i)webview2|msedgewebview2", path)
 
     def test_the_portable_exe_only_embeds_the_whiteboard_tree(self):
         portable = (self.project / "build-aux/classroom_portable.nsi").read_text(encoding="utf-8-sig")
