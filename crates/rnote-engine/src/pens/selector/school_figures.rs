@@ -577,6 +577,12 @@ pub static CATALOG: LazyLock<Vec<Template>> = LazyLock::new(|| {
                     hidden(&mut p, &[front[0], back[0]], style);
                     vs.push(p);
                 }
+                // A short down-right projection shows both triangular faces and
+                // their three joining edges. Append it to preserve saved variant indices.
+                let back = front.map(|[x, y]| [x + 0.25, y + 0.20]);
+                let mut wireframe = vec![close(front.to_vec()), close(back.to_vec())];
+                wireframe.extend(front.into_iter().zip(back).map(|(a, b)| vec![a, b]));
+                vs.push(wireframe);
             }
             add(
                 key,

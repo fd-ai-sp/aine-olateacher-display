@@ -1,8 +1,8 @@
 //! Recognize vertices by their measured angles and lengths, and spatial constructions
 //! by bidirectional distance to both their silhouette and their interior strokes.
 use super::{
-    Figure, Fit, Point, Scored, cross, distance, interpolate, limits, loop_connected,
-    sampled_edges,
+    Figure, Fit, Point, Scored, cross, distance, distance_to_segment, interpolate, limits,
+    loop_connected, sampled_edges,
     school::{CATALOG, Form, Template},
 };
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
@@ -630,12 +630,10 @@ fn two_leg_angle(points: &[Point], hull: &[Point], scale: f64) -> Option<Figure>
 fn simplify_chain(points: &[Point], tolerance: f64, out: &mut Vec<Point>) {
     let a = points[0];
     let b = points[points.len() - 1];
-    let d = difference(b, a);
     let mut far = 0;
     let mut error = tolerance;
     for (i, &p) in points.iter().enumerate().skip(1).take(points.len() - 2) {
-        let t = (dot_product(difference(p, a), d) / dot_product(d, d).max(1e-9)).clamp(0., 1.);
-        let miss = distance(p, offset(a, d, t));
+        let miss = distance_to_segment(p, a, b);
         if miss > error {
             far = i;
             error = miss
@@ -669,7 +667,22 @@ fn concave_from(points: &[Point], scale: f64, center: Point) -> Option<Figure> {
             .atan2(a[0] - center[0])
             .total_cmp(&(b[1] - center[1]).atan2(b[0] - center[0]))
     });
+    fit_concave_ring(points, scale, ring)
+}
+
+fn intersecting_sides(a: Point, b: Point, c: Point, d: Point) -> bool {
+    (0..2).all(|i| a[i].min(b[i]) <= c[i].max(d[i]) && c[i].min(d[i]) <= a[i].max(b[i]))
+        && cross(a, b, c) * cross(a, b, d) <= 0.
+        && cross(c, d, a) * cross(c, d, b) <= 0.
+}
+
+/// Verify the proposed boundary against all the ink, in either drawing direction.
+/// Non-neighboring edges of an editable simple polygon may not cross or touch.
+fn fit_concave_ring(points: &[Point], scale: f64, mut ring: Vec<Point>) -> Option<Figure> {
     ring.dedup();
+    if ring.last() == ring.first() {
+        ring.pop();
+    }
     if ring.len() < 7 {
         return None;
     }
@@ -683,25 +696,44 @@ fn concave_from(points: &[Point], scale: f64, center: Point) -> Option<Figure> {
     let mut v = Vec::new();
     simplify_chain(&ring[..=split], scale * 0.021, &mut v);
     simplify_chain(&ring[split..], scale * 0.021, &mut v);
-    // Angular sorting can start in the middle of a straight edge.
-    if v.len() >= 3 && corner_strength(*v.last()?, v[0], v[1]) < 0.20 {
-        v.remove(0);
+    // The path start, the split and small bends along a side can all leave an
+    // extra nearly straight vertex. The final distance check measures the full trace.
+    while v.len() > 3 {
+        let n = v.len();
+        let (i, deviation) = (0..n)
+            .map(|i| {
+                (
+                    i,
+                    distance_to_segment(v[i], v[(i + n - 1) % n], v[(i + 1) % n]),
+                )
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if deviation > 0.025 * scale {
+            break;
+        }
+        v.remove(i);
     }
     let n = v.len();
     if !(4..=12).contains(&n) {
         return None;
     }
-    let mut concave = false;
+    let mut left_turn = false;
+    let mut right_turn = false;
     for i in 0..n {
         let (a, b, c) = (v[i], v[(i + 1) % n], v[(i + 2) % n]);
         if distance(a, b) < scale * 0.09 {
             return None;
         }
-        if cross(a, b, c) < -scale * scale * 0.033 {
-            concave = true
+        let turn = cross(a, b, c);
+        left_turn |= turn > scale * scale * 0.033;
+        right_turn |= turn < -scale * scale * 0.033;
+        for j in i + 2..n {
+            if (j + 1) % n != i && intersecting_sides(a, b, v[j], v[(j + 1) % n]) {
+                return None;
+            }
         }
     }
-    if !concave {
+    if !(left_turn && right_turn) {
         return None;
     }
     let score = Scored::measure(
@@ -860,9 +892,19 @@ pub(super) fn classify(
     if hits.first().is_none_or(|m| m.score > 0.032)
         && ink
             .is_none_or(|(length, ends)| length < per * 1.65 && loop_connected(ends, scale * 0.085))
-        && let Some(p) = concave_polygon(points, scale)
     {
-        return Fit::Certain(p);
+        if let Some(p) = concave_polygon(points, scale) {
+            return Fit::Certain(p);
+        }
+        // Deep notches can hide whole edges from every radial viewpoint. Only a
+        // single pen trace supplies a continuous order for those edges.
+        if hits.is_empty()
+            && matches!(simple, Fit::None)
+            && ink.is_some_and(|(_, ends)| ends.len() == 1)
+            && let Some(p) = fit_concave_ring(points, scale, points.to_vec())
+        {
+            return Fit::Candidates(vec![p]);
+        }
     }
     let Some(best) = hits.first() else {
         return simple;

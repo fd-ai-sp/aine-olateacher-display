@@ -78,6 +78,12 @@ fn squared_distance(a: Point, b: Point) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
+fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let projection = (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]);
+    let t = (projection / squared_distance(a, b).max(1e-9)).clamp(0., 1.);
+    distance(p, interpolate(a, b, t))
+}
+
 #[derive(Debug)]
 struct Scored {
     figure: Figure,
@@ -112,7 +118,7 @@ impl Scored {
     }
 }
 
-fn choose(mut scores: Vec<Scored>) -> Fit {
+fn choose(mut scores: Vec<Scored>, allow_automatic: bool) -> Fit {
     // Errors are fractions of the outline's size, independent of zoom and pen speed.
     scores.retain(|s| s.rms <= 0.09 && s.worst <= 0.225);
     scores.sort_by(|a, b| a.rms.total_cmp(&b.rms));
@@ -122,7 +128,7 @@ fn choose(mut scores: Vec<Scored>) -> Fit {
     let precise = best.rms <= 0.034 && best.worst <= 0.10;
     let limit = best.rms + if precise { 0.025 } else { 0.045 };
     scores.retain(|s| s.rms <= limit);
-    if precise && scores.len() == 1 {
+    if allow_automatic && precise && scores.len() == 1 {
         return Fit::Certain(scores.remove(0).figure);
     }
     Fit::Candidates(scores.into_iter().map(|s| s.figure).collect())
@@ -162,6 +168,60 @@ fn loop_connected(ends: &[(Point, Point)], gap: f64) -> bool {
     distance(start, end) <= gap
 }
 
+/// Measure travel in chords at the scale of the figure. A pen can oscillate
+/// around the same edge many times between two visually distinct positions.
+/// Keep the last partial chord and restart at each pen lift so real retracing counts.
+fn stroke_travel(stroke: &[Point], resolution: f64) -> f64 {
+    let mut anchor = stroke[0];
+    let mut length = 0.;
+    for &p in &stroke[1..] {
+        let step = distance(anchor, p);
+        if step >= resolution {
+            length += step;
+            anchor = p;
+        }
+    }
+    length + distance(anchor, stroke[stroke.len() - 1])
+}
+
+/// A pen can cross its starting point and continue along the same outline. Count
+/// this as a closed seam only when the whole remaining tail retraces the start.
+fn overtraced_seam(samples: &[Point], tolerance: f64) -> bool {
+    let window = samples.len() / 5;
+    let start = &samples[..window];
+    let tail = &samples[samples.len() - window..];
+    let Some(join) = tail
+        .iter()
+        .rposition(|&p| distance(p, samples[0]) <= tolerance)
+    else {
+        return false;
+    };
+    tail[join..]
+        .iter()
+        .all(|&p| start.iter().any(|&q| distance(p, q) <= tolerance))
+}
+
+/// Two closed outlines separated by empty paper do not supply the connecting
+/// edges of a solid. Nested rings and intersecting outlines overlap in projection.
+fn separate_closed_loops(first: &[Point], second: &[Point]) -> bool {
+    let closed_bounds = |stroke: &[Point]| {
+        let (lo, hi) = limits(stroke);
+        let span = distance(lo, hi);
+        (distance(stroke[0], stroke[stroke.len() - 1]) <= 0.085 * span)
+            .then(|| (interpolate(lo, hi, 0.5), span))
+    };
+    let (Some((a, first_span)), Some((b, second_span))) =
+        (closed_bounds(first), closed_bounds(second))
+    else {
+        return false;
+    };
+    let axis = [b[0] - a[0], b[1] - a[1]];
+    let project = |p: &Point| (p[0] - a[0]) * axis[0] + (p[1] - a[1]) * axis[1];
+    let end = first.iter().map(project).fold(f64::NEG_INFINITY, f64::max);
+    let start = second.iter().map(project).fold(f64::INFINITY, f64::min);
+    start - end > 0.085 * first_span.max(second_span) * distance(a, b)
+}
+
 pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
     if let [stroke] = strokes
         && !stroke.is_empty()
@@ -185,6 +245,11 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
         length += n;
         ends.push((stroke[0], stroke[stroke.len() - 1]));
     }
+    if let [first, second] = strokes
+        && separate_closed_loops(first, second)
+    {
+        return Fit::None;
+    }
     // Allocate samples by distance across all sides, not by pointer event count.
     let count = if strokes.len() > 4 { 384 } else { 224 };
     let mut samples = Vec::with_capacity(count + strokes.len() * 2);
@@ -202,7 +267,19 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
         }
         samples.push(stroke[stroke.len() - 1]);
     }
-    fit(&samples, Some((length, &ends)))
+    // Score the original sampled ink, including off-outline marks. Only the
+    // length used to distinguish a single traversal from a retrace is debounced.
+    let (lo, hi) = limits(&samples);
+    let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let resolution = 0.025 * scale;
+    let travel = strokes.iter().map(|s| stroke_travel(s, resolution)).sum();
+    if let [(start, end)] = ends.as_mut_slice()
+        && distance(*start, *end) > 0.085 * scale
+        && overtraced_seam(&samples, 0.045 * scale)
+    {
+        *end = *start;
+    }
+    fit(&samples, Some((travel, &ends)))
 }
 
 pub(crate) fn framed_dot(lo: Point, hi: Point) -> Fit {
@@ -415,6 +492,90 @@ fn rectangle_score(points: &[Point], hull: &[Point], area: f64, scale: f64) -> O
     ))
 }
 
+/// When individually drawn sides run past a corner, their intersection is a
+/// better corner than the outermost pen tip. Require four supported sides and
+/// allow a repair stroke only if it follows one of those same sides.
+fn rectangle_from_pen_sides(
+    points: &[Point],
+    ends: &[(Point, Point)],
+    scale: f64,
+) -> Option<Figure> {
+    if !(4..=8).contains(&ends.len()) {
+        return None;
+    }
+    let &(origin, end) = ends
+        .iter()
+        .max_by(|&&(a, b), &&(c, d)| squared_distance(a, b).total_cmp(&squared_distance(c, d)))?;
+    let length = distance(origin, end);
+    if length < 0.25 * scale {
+        return None;
+    }
+    let (cos, sin) = ((end[0] - origin[0]) / length, (end[1] - origin[1]) / length);
+    let project = |p: Point| {
+        let (x, y) = (p[0] - origin[0], p[1] - origin[1]);
+        [x * cos + y * sin, y * cos - x * sin]
+    };
+    let mut sides: [Vec<(f64, f64)>; 2] = [Vec::new(), Vec::new()];
+    for &(a, b) in ends {
+        let (a, b) = (project(a), project(b));
+        let span = [(b[0] - a[0]).abs(), (b[1] - a[1]).abs()];
+        let normal = usize::from(span[0] >= span[1]);
+        let along = span[1 - normal];
+        if along < 0.07 * scale || span[normal] > 0.22 * along {
+            return None;
+        }
+        sides[normal].push(((a[normal] + b[normal]) * 0.5, along));
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for (i, runs) in sides.iter().enumerate() {
+        for &(offset, width) in runs {
+            if width >= 0.25 * scale {
+                lo[i] = lo[i].min(offset);
+                hi[i] = hi[i].max(offset);
+            }
+        }
+        if hi[i] - lo[i] < 0.15 * scale
+            || runs
+                .iter()
+                .any(|&(v, _)| (v - lo[i]).abs().min((v - hi[i]).abs()) > 0.055 * scale)
+        {
+            return None;
+        }
+    }
+    let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+        .map(|[u, v]| [origin[0] + cos * u - sin * v, origin[1] + sin * u + cos * v]);
+    let score = Scored::measure(
+        Figure::Rectangle(corners),
+        points,
+        &sampled_edges(&corners, true),
+        scale,
+    );
+    (score.rms <= 0.04 && score.worst <= 0.12).then_some(score.figure)
+}
+
+/// A single unfinished side can suggest a polygon if both pen ends land on that
+/// side and at least half of it remains drawn. An open U lacks the whole side.
+fn gap_on_drawn_side(score: &Scored, gap: (Point, Point), scale: f64) -> bool {
+    let vertices: &[Point] = match &score.figure {
+        Figure::Triangle(v) => v,
+        Figure::Rectangle(v) => v,
+        _ => return false,
+    };
+    if score.rms > 0.034 || score.worst > 0.12 {
+        return false;
+    }
+    let gap_length = distance(gap.0, gap.1);
+    vertices.iter().enumerate().any(|(i, &a)| {
+        let b = vertices[(i + 1) % vertices.len()];
+        let side = distance(a, b);
+        gap_length <= 0.5 * side
+            && [gap.0, gap.1]
+                .into_iter()
+                .all(|p| distance_to_segment(p, a, b) <= 0.035 * scale)
+    })
+}
+
 fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
     if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
         return Fit::None;
@@ -452,7 +613,14 @@ fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
         return Fit::None;
     }
     let simple = simple_outline(points, &hull, scale, ink);
-    school_match::classify(points, &hull, scale, ink, simple)
+    let result = school_match::classify(points, &hull, scale, ink, simple);
+    if matches!(result, Fit::None)
+        && let Some((_, ends)) = ink
+        && let Some(rectangle) = rectangle_from_pen_sides(points, ends, scale)
+    {
+        return Fit::Candidates(vec![rectangle]);
+    }
+    result
 }
 
 fn simple_outline(
@@ -461,14 +629,22 @@ fn simple_outline(
     scale: f64,
     ink: Option<(f64, &[(Point, Point)])>,
 ) -> Fit {
+    let mut gap = None;
     if let Some((length, ends)) = ink {
         let perimeter: f64 = hull
             .iter()
             .enumerate()
             .map(|(i, &a)| distance(a, hull[(i + 1) % hull.len()]))
             .sum();
-        if !loop_connected(ends, scale * 0.16) || length > 1.36 * perimeter {
+        if length > 1.36 * perimeter {
             return Fit::None;
+        }
+        if !loop_connected(ends, scale * 0.16) {
+            let &[pair] = ends else { return Fit::None };
+            if distance(pair.0, pair.1) > 0.22 * scale {
+                return Fit::None;
+            }
+            gap = Some(pair);
         }
     }
     let Some(frame) = oval_frame(hull) else {
@@ -491,16 +667,25 @@ fn simple_outline(
     {
         return Fit::None;
     }
-    let Some(mut scores) = frame.scores(points, scale) else {
+    let mut scores = if gap.is_some() {
+        Vec::new()
+    } else if let Some(scores) = frame.scores(points, scale) {
+        scores
+    } else {
         return Fit::None;
     };
-    if let Some(triangle) = triangle_score(points, &hull, &frame, scale) {
-        scores.push(triangle);
+    for score in [
+        triangle_score(points, hull, &frame, scale),
+        rectangle_score(points, hull, frame.area, scale),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if gap.is_none_or(|ends| gap_on_drawn_side(&score, ends, scale)) {
+            scores.push(score);
+        }
     }
-    if let Some(rectangle) = rectangle_score(points, &hull, frame.area, scale) {
-        scores.push(rectangle);
-    }
-    choose(scores)
+    choose(scores, gap.is_none())
 }
 
 #[cfg(test)]

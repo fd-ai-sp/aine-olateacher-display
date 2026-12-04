@@ -19,6 +19,37 @@ fn a_projected_cube_keeps_its_internal_edges_in_ink_and_pixels() {
     }
 }
 
+#[test]
+fn two_offset_triangular_faces_joined_at_each_vertex_offer_a_prism() {
+    let [a, b, c] = [[18., 99.], [54., 25.], [99., 97.]];
+    let [d, e, f] = [[46., 121.], [82., 47.], [127., 119.]];
+    let strokes = [
+        vec![a, b, c, a],
+        vec![d, e, f, d],
+        vec![a, d],
+        vec![b, e],
+        vec![c, f],
+    ];
+    let prism = |figure: &Figure| {
+        matches!(
+            figure,
+            Figure::School {
+                kind: "triangular_prism",
+                ..
+            }
+        )
+    };
+    let fit = recognize_ink(&strokes);
+    assert!(
+        match &fit {
+            Fit::Certain(f) => prism(f),
+            Fit::Candidates(v) => v.iter().any(prism),
+            Fit::None => false,
+        },
+        "{fit:?}"
+    );
+}
+
 // Centerline sampled from a teacher's framed, rounded outline. The flattened base
 // and pointed top support a triangle as well as a round interpretation.
 #[test]
@@ -100,6 +131,96 @@ fn an_open_line_and_separately_drawn_rectangle_keep_their_orientation() {
     };
     for expected in [a, b, c, d] {
         assert!(corners.iter().any(|&p| distance(p, expected) < 3.0));
+    }
+}
+
+#[test]
+fn densely_sampled_pen_jitter_does_not_disqualify_a_line_or_a_closed_outline() {
+    // The centerline stays within one page unit of the intended edge. Sampling
+    // the small side-to-side motion more often must not turn it into a retrace.
+    let edge = |a: Point, b: Point, steps: usize| -> Vec<Point> {
+        let length = distance(a, b);
+        let normal = [(a[1] - b[1]) / length, (b[0] - a[0]) / length];
+        (0..=steps)
+            .map(|i| {
+                let p = interpolate(a, b, i as f64 / steps as f64);
+                let jitter = if i == 0 || i == steps {
+                    0.
+                } else if i % 2 == 0 {
+                    0.9
+                } else {
+                    -0.9
+                };
+                [p[0] + jitter * normal[0], p[1] + jitter * normal[1]]
+            })
+            .collect()
+    };
+    let (a, b, c, d) = ([30., 20.], [180., 40.], [170., 115.], [20., 95.]);
+    for samples in [40, 160] {
+        let top = edge(a, b, samples);
+        let line = recognize_ink(std::slice::from_ref(&top));
+        assert!(
+            matches!(line, Fit::Certain(Figure::Line(_))),
+            "{samples} samples: {line:?}"
+        );
+        let sides = [
+            top,
+            edge(d, c, samples),
+            edge(b, c, samples / 2),
+            edge(a, d, samples / 2),
+        ];
+        let rect = recognize_ink(&sides);
+        assert!(
+            matches!(rect, Fit::Certain(Figure::Rectangle(_))),
+            "{samples} samples: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn stopping_short_on_a_drawn_side_offers_the_polygon_for_confirmation() {
+    let rectangle = vec![[0., 0.], [150., 0.], [150., 90.], [0., 90.], [0., 30.]];
+    let triangle = vec![[0., 100.], [65., 0.], [150., 100.], [30., 100.]];
+    let result = recognize_ink(&[rectangle]);
+    assert!(
+        matches!(&result, Fit::Candidates(v) if v.iter().any(|f| matches!(f, Figure::Rectangle(_)))),
+        "{result:?}"
+    );
+    let result = recognize_ink(&[triangle]);
+    assert!(
+        matches!(&result, Fit::Candidates(v) if v.iter().any(|f| matches!(f, Figure::Triangle(_)))),
+        "{result:?}"
+    );
+
+    // Same endpoint gap, but this outline lacks its entire fourth side.
+    let open_u = vec![[0., 0.], [150., 0.], [150., 30.], [0., 30.]];
+    let result = recognize_ink(&[open_u]);
+    assert!(matches!(result, Fit::None), "{result:?}");
+}
+
+#[test]
+fn a_single_stroke_with_a_deep_notch_keeps_its_ordered_editable_corners() {
+    // Looking from the middle of this U, one ray crosses several edges.
+    let corners = [
+        [20., 22.],
+        [61., 24.],
+        [60., 99.],
+        [108., 98.],
+        [110., 24.],
+        [150., 21.],
+        [151., 140.],
+        [19., 138.],
+    ];
+    let mut outline = corners.to_vec();
+    outline.push(corners[0]);
+    for _ in 0..2 {
+        let fit = recognize_ink(std::slice::from_ref(&outline));
+        let Fit::Candidates(choices) = &fit else {
+            panic!("expected an editable polygon choice: {fit:?}")
+        };
+        assert!(choices.iter().any(|f| matches!(f, Figure::School { kind: "polygon", pts, .. }
+            if pts.len() == corners.len() && corners.iter().all(|&c| pts.iter().any(|&p| distance(p,c) < 4.)))), "{fit:?}");
+        outline.reverse();
     }
 }
 
@@ -419,6 +540,26 @@ fn a_tilted_ellipse_keeps_its_axes_and_a_near_circle_offers_two_distinct_fits() 
 }
 
 #[test]
+fn a_complete_loop_with_a_short_overtraced_seam_still_offers_a_circle() {
+    let mut circle = oval_samples([140., 95.], [65., 65.], 0.);
+    circle.extend_from_within(1..14);
+    for _ in 0..2 {
+        let fit = recognize_ink(std::slice::from_ref(&circle));
+        let round =
+            |figure: &Figure| matches!(figure, Figure::Oval { radii, .. } if radii[0] == radii[1]);
+        assert!(
+            match &fit {
+                Fit::Certain(f) => round(f),
+                Fit::Candidates(v) => v.iter().any(round),
+                Fit::None => false,
+            },
+            "{fit:?}"
+        );
+        circle.reverse();
+    }
+}
+
+#[test]
 fn open_arcs_letters_scribbles_and_two_adjacent_loops_keep_the_original_marks() {
     let ring = oval_samples([100., 100.], [45., 45.], 0.);
     let arc = ring[12..106].to_vec();
@@ -445,6 +586,54 @@ fn open_arcs_letters_scribbles_and_two_adjacent_loops_keep_the_original_marks() 
     annotated.extend((0..40).map(|i| [80. + i as f64, 100.]));
     let result = fit_outline(&annotated);
     assert!(matches!(result, Fit::None), "{result:?}");
+}
+
+#[test]
+fn two_separate_closed_boxes_do_not_suggest_a_solid() {
+    let left = vec![[5., 38.], [52., 39.], [52., 96.], [5., 95.], [5., 38.]];
+    let right = vec![[91., 36.], [140., 38.], [139., 96.], [90., 95.], [91., 36.]];
+    let fit = recognize_ink(&[left, right]);
+    assert!(matches!(fit, Fit::None), "{fit:?}");
+}
+
+#[test]
+fn four_overshot_sides_and_a_short_repair_stroke_offer_one_rectangle() {
+    let mut strokes = vec![
+        vec![
+            [10., 30.],
+            [41., 27.],
+            [74., 31.],
+            [106., 28.],
+            [133., 33.],
+            [163., 34.],
+        ],
+        vec![
+            [149., 23.],
+            [156., 52.],
+            [151., 72.],
+            [155., 108.],
+            [157., 132.],
+        ],
+        vec![
+            [164., 115.],
+            [132., 122.],
+            [99., 118.],
+            [72., 124.],
+            [42., 118.],
+            [9., 115.],
+        ],
+        vec![[24., 129.], [18., 99.], [24., 70.], [20., 49.], [26., 22.]],
+        vec![[109., 28.], [119., 32.], [132., 30.], [146., 35.]],
+    ];
+    let fit = recognize_ink(&strokes);
+    assert!(
+        matches!(&fit, Fit::Candidates(v) if v.iter().any(|f| matches!(f, Figure::Rectangle(_)))),
+        "{fit:?}"
+    );
+    // A separate mark in the middle is part of the selection and must survive.
+    strokes.push(vec![[58., 75.], [97., 76.]]);
+    let fit = recognize_ink(&strokes);
+    assert!(matches!(fit, Fit::None), "{fit:?}");
 }
 
 // Three independently drawn sides, in drawing order and at different speeds.
