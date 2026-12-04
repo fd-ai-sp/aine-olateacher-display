@@ -38,6 +38,11 @@ class Cloud(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def check_board_snapshot(self, snapshot):
+        scene, _assets = snapshot["olaClassroomV1"]
+        assert len(scene["pages"]) == 2 and scene["pages"][0]["lesson"]
+        assert scene["pages"][0]["items"], "visible teacher ink must be included in the copy"
+
     def reply(self, value, code=200):
         data = value if isinstance(value,bytes) else json.dumps(value,ensure_ascii=False).encode()
         self.send_response(code)
@@ -62,9 +67,7 @@ class Cloud(BaseHTTPRequestHandler):
                         return self.reply({}, 500)
                     data = part.get_payload(decode=True)
                     saved = json.loads(gzip.decompress(data))
-                    scene, _assets = saved["data"]["engine_snapshot"]["olaClassroomV1"]
-                    assert len(scene["pages"]) == 2 and scene["pages"][0]["lesson"]
-                    assert scene["pages"][0]["items"], "visible teacher ink must be included in the copy"
+                    self.check_board_snapshot(saved["data"]["engine_snapshot"])
                     id = str(1900000000000000015 + len(self.server.whiteboard_files))
                     url = "/api/resource/uploads/files/whiteboards/" + id + ".rnote"
                     self.server.whiteboard_files[url] = (id, data)

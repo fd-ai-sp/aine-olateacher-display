@@ -1,4 +1,4 @@
-use super::classroom::{chrome, drawer_heading, replace_board};
+use super::classroom::{board_file_name, chrome, drawer_heading, replace_board};
 use super::classroom_chrome::{Drawer, icon};
 use super::classroom_exit::BoardChange;
 use crate::{RnAppWindow, utils::atomic_save_to_file_future};
@@ -85,6 +85,14 @@ fn verify_binding(binding: &str) -> Result<()> {
 }
 
 pub(super) fn show_drive(window: &RnAppWindow) {
+    show_cloud(window, false);
+}
+
+pub(super) fn show_board_save(window: &RnAppWindow) {
+    show_cloud(window, true);
+}
+
+fn show_cloud(window: &RnAppWindow, save_requested: bool) {
     let window = window.downgrade();
     glib::spawn_future_local(async move {
         let result = call("cloudStatus", Value::Null).await;
@@ -95,7 +103,26 @@ pub(super) fn show_drive(window: &RnAppWindow) {
             Ok(account) => {
                 if let Some(binding) = account["binding"].as_str() {
                     let board_owner = account["name"].as_str().unwrap_or("当前老师");
-                    drive_panel(&window, binding.to_owned(), board_owner).await;
+                    let suggested_name = if save_requested {
+                        match save_board(&window, binding, None, None, true).await {
+                            Ok(BoardSave::PickFolder(name)) => Some(name),
+                            Ok(BoardSave::Saved) => {
+                                window.overlays().dispatch_toast_text(
+                                    "板书已另存到云盘",
+                                    crate::overlays::TEXT_TOAST_TIMEOUT_DEFAULT,
+                                );
+                                return;
+                            }
+                            Ok(BoardSave::Cancelled) => return,
+                            Err(error) => {
+                                window.overlays().dispatch_toast_error(&error.to_string());
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    drive_panel(&window, binding.to_owned(), board_owner, suggested_name).await;
                 } else {
                     super::classroom_login::show_connection(&window);
                 }
@@ -153,7 +180,12 @@ fn action_button(label: &str, tx: &mpsc::UnboundedSender<Action>, action: Action
     button
 }
 
-async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
+async fn drive_panel(
+    window: &RnAppWindow,
+    binding: String,
+    owner: &str,
+    suggested_name: Option<String>,
+) {
     let Some(chrome) = chrome(window) else { return };
     chrome.set_connected(true);
     let dialog = window.upcast_ref::<gtk::Window>();
@@ -328,7 +360,11 @@ async fn drive_panel(window: &RnAppWindow, binding: String, owner: &str) {
                                 .unwrap_or_default(),
                         )
                     };
-                    if save_board(window, dialog, &binding, parent).await? {
+                    if matches!(
+                        save_board(window, &binding, parent, suggested_name.as_deref(), false)
+                            .await?,
+                        BoardSave::Saved
+                    ) {
                         window
                             .overlays()
                             .dispatch_toast_text("板书已另存到云盘", None);
@@ -470,12 +506,19 @@ async fn download(dialog: &gtk::Window, binding: &str, file: DriveFile) -> Resul
     Ok(())
 }
 
+enum BoardSave {
+    Cancelled,
+    PickFolder(String),
+    Saved,
+}
+
 async fn save_board(
     window: &RnAppWindow,
-    parent: &gtk::Window,
     binding: &str,
     folder: Option<String>,
-) -> Result<bool> {
+    suggested_name: Option<&str>,
+    allow_folder_picker: bool,
+) -> Result<BoardSave> {
     let canvas = window.active_tab_canvas().context("请先打开板书")?;
     ensure!(!canvas.empty(), "请先写入或打开板书");
     let name = gtk::Entry::builder()
@@ -483,29 +526,31 @@ async fn save_board(
         .activates_default(true)
         .max_length(160)
         .build();
-    name.set_text("随堂板书");
-    let dialog = adw::AlertDialog::new(Some("另存板书到云盘"), None);
+    let board_title = canvas.doc_title_display();
+    name.set_text(suggested_name.unwrap_or(&board_title));
+    let location = allow_folder_picker.then_some("我的云盘 / 我的白板");
+    let dialog = adw::AlertDialog::new(Some("另存到云盘"), location);
     dialog.set_extra_child(Some(&name));
     dialog.add_response("cancel", "取消");
+    if allow_folder_picker {
+        dialog.add_response("folder", "选择位置");
+    }
     dialog.add_response("save", "保存");
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("save"));
-    if dialog.choose_future(Some(parent)).await.as_str() != "save" {
-        return Ok(false);
+    match dialog.choose_future(Some(window)).await.as_str() {
+        "folder" => return Ok(BoardSave::PickFolder(name.text().trim().to_owned())),
+        "save" => (),
+        _ => return Ok(BoardSave::Cancelled),
     }
-    let typed = name.text().trim().to_owned();
-    ensure!(!typed.is_empty(), "请输入文件名");
-    let name = if extension(&typed) == "rnote" {
-        typed
-    } else {
-        format!("{typed}.rnote")
-    };
+    let name = board_file_name(&name.text()).context("请输入有效的白板文件名")?;
     let receiver = canvas.engine_ref().save_as_rnote_bytes(name.clone());
     let bytes = receiver.await??;
     let binding = binding.to_owned();
     blocking::unblock(move || cloud().save_board(&binding, &name, folder.as_deref(), &bytes))
         .await?;
-    Ok(true)
+    Ok(BoardSave::Saved)
 }
 
 /// Return true when the document is visible outside the current cloud dialog.

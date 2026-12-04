@@ -171,6 +171,13 @@ impl Engine {
 
         let doc_bounds = self.document.bounds();
         let viewport = self.camera.viewport();
+        // Classroom paper fills the viewport, including the space outside the page.
+        // Its strokes must use the same boundary during and after a transform.
+        let content_clip = if paper_fills_viewport {
+            viewport
+        } else {
+            doc_bounds
+        };
         let camera_transform = self.camera.transform_for_gtk_snapshot();
 
         snapshot.save();
@@ -187,7 +194,7 @@ impl Engine {
             .stroke_keys_as_rendered_intersecting_bounds_partitioned(viewport);
 
         // push clip
-        snapshot.push_clip(&graphene::Rect::from_p2d_aabb(doc_bounds));
+        snapshot.push_clip(&graphene::Rect::from_p2d_aabb(content_clip));
 
         // push blend mode for each highlighter stroke
         for _ in highlighter_keys.iter() {
@@ -195,9 +202,9 @@ impl Engine {
         }
 
         // Even on the full-viewport classroom paper, highlighters need the
-        // paper as their lower blend layer inside the document.
+        // paper as the lower blend layer throughout the visible drawing area.
         if !paper_fills_viewport || !highlighter_keys.is_empty() {
-            self.draw_background_to_gtk_snapshot(snapshot, doc_bounds)?;
+            self.draw_background_to_gtk_snapshot(snapshot, content_clip)?;
         }
         self.draw_format_borders_to_gtk_snapshot(snapshot)?;
 

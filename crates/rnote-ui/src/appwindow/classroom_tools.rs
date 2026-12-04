@@ -746,6 +746,17 @@ impl DockMenus {
         let Some(canvas) = window.active_tab_canvas() else {
             return;
         };
+        if canvas.engine_ref().document.config.layout != rnote_engine::document::Layout::Infinite {
+            self.body.append(&self.option(
+                "切换为无限画布",
+                "ola-menu-link",
+                false,
+                |menus, window| {
+                    classroom::use_infinite_canvas(window);
+                    menus.close(false);
+                },
+            ));
+        }
         let background = canvas.engine_ref().document.config.background;
         let choices = [
             ("纯色", PatternStyle::None),

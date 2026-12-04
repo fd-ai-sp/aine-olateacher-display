@@ -133,6 +133,9 @@
 }
 .ola-board-value { min-width: 45px; font-size: 14px; font-weight: 700; }
 
+/* Keep native notifications above the floating tool dock. */
+.ola-editor .ola-workspace toastoverlay > toast { margin-bottom: 96px; }
+
 .ola-candidates {
   margin-bottom: 86px;
   padding: 5px 8px;
@@ -161,6 +164,23 @@
   margin: 0;
 }
 .ola-document popover arrow { background: @ola-chrome; border-color: #cfd9cc; }
+.ola-document popover.ola-document-popover contents { padding: 0; border-radius: 17px; }
+.ola-document-menu { min-width: 236px; padding: 12px; }
+.ola-document-heading { font-size: 17px; font-weight: 750; }
+.ola-document-menu button.ola-document-action {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid #cfddd3;
+  border-radius: 9px;
+  color: @ola-teal;
+  font-weight: 650;
+}
+.ola-document-menu button.ola-document-action.ola-primary {
+  border-color: @ola-teal;
+  background: @ola-teal;
+  color: white;
+}
+.ola-document-menu button.ola-document-action.ola-primary:hover { background: #104b3d; }
 .ola-mini-pop .ola-tool-tile {
   min-width: 62px;
   min-height: 57px;
@@ -253,10 +273,17 @@
 .ola-exit-title { font-size: 21px; font-weight: 750; }
 .ola-exit-note { font-size: 14px; }
 .ola-exit-document {
-  padding: 9px 11px;
+  padding: 3px 8px 3px 11px;
   background: #eaf2e9;
   border-radius: 8px;
   font-weight: 650;
+}
+.ola-exit-document entry {
+  min-height: 29px;
+  background: @ola-chrome;
+  color: @ola-ink;
+  border: 1px solid #c8d9cb;
+  border-radius: 7px;
 }
 .ola-exit-card button {
   min-height: 35px;

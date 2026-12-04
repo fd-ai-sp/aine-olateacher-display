@@ -19,6 +19,14 @@ use std::rc::Rc;
 use tracing::{debug, error};
 
 pub(crate) async fn dialog_save_doc_as(appwindow: &RnAppWindow, canvas: &RnCanvas) {
+    dialog_save_doc_as_with_name(appwindow, canvas, None).await;
+}
+
+pub(crate) async fn dialog_save_doc_as_with_name(
+    appwindow: &RnAppWindow,
+    canvas: &RnCanvas,
+    suggested_name: Option<&str>,
+) {
     // note : mimetypes are not supported with the native file picker on windows
     // See the limitations on FileChooserNative
     // https://gtk-rs.org/gtk3-rs/stable/latest/docs/gtk/struct.FileChooserNative.html#win32-details--gtkfilechooserdialognative-win32
@@ -46,14 +54,23 @@ pub(crate) async fn dialog_save_doc_as(appwindow: &RnAppWindow, canvas: &RnCanva
         .build();
 
     // Set the output file as default, else at least the current workspace directory
-    if let Some(output_file) = canvas.output_file() {
-        filedialog.set_initial_file(Some(&output_file));
+    let output_file = canvas.output_file();
+    if let Some(output_file) = output_file.as_ref().filter(|_| suggested_name.is_none()) {
+        filedialog.set_initial_file(Some(output_file));
     } else {
-        if let Some(current_workspace_dir) = appwindow.sidebar().workspacebrowser().dir_list_dir() {
-            filedialog.set_initial_folder(Some(&gio::File::for_path(current_workspace_dir)));
+        let folder = output_file.and_then(|file| file.parent()).or_else(|| {
+            appwindow
+                .sidebar()
+                .workspacebrowser()
+                .dir_list_dir()
+                .map(gio::File::for_path)
+        });
+        if let Some(folder) = folder.as_ref() {
+            filedialog.set_initial_folder(Some(folder));
         }
 
-        let file_name = canvas.doc_title_display() + ".rnote";
+        let file_name =
+            suggested_name.map_or_else(|| canvas.doc_title_display() + ".rnote", str::to_owned);
         filedialog.set_initial_name(Some(&file_name));
     }
 
@@ -76,7 +93,9 @@ pub(crate) async fn dialog_save_doc_as(appwindow: &RnAppWindow, canvas: &RnCanva
                 Err(e) => {
                     error!("Saving document failed, Err: {e:?}");
 
-                    canvas.set_output_file(None);
+                    if suggested_name.is_none() {
+                        canvas.set_output_file(None);
+                    }
                     appwindow
                         .overlays()
                         .dispatch_toast_error(&gettext("Saving document failed"));

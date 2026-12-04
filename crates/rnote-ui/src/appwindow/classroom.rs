@@ -105,6 +105,24 @@ pub(super) fn chrome(window: &RnAppWindow) -> Option<&Chrome> {
     window.imp().classroom.get()
 }
 
+/// Convert a classroom title into a single file name for local or cloud saving.
+pub(super) fn board_file_name(title: &str) -> Option<String> {
+    let title = title.trim();
+    let stem = title
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("rnote"))
+        .map_or(title, |(stem, _)| stem.trim_end());
+    if stem.is_empty()
+        || stem.ends_with('.')
+        || stem
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+    {
+        return None;
+    }
+    Some(format!("{stem}.rnote"))
+}
+
 /// Stage the next board before asking about edits. Close the outgoing page only at commit.
 pub(super) async fn replace_board(
     window: &RnAppWindow,
@@ -149,14 +167,14 @@ pub(super) async fn replace_board(
 pub(super) fn setup_document_defaults(window: &RnAppWindow) {
     let default = DocumentConfig::default();
     let mut preset = window.document_config_preset_mut();
-    if preset.layout == default.layout
-        && preset.format.size() == default.format.size()
+    // New classroom boards are infinite. Opening a saved board loads its own layout.
+    preset.layout = Layout::Infinite;
+    if preset.format.size() == default.format.size()
         && preset.background.color == default.background.color
         && preset.background.pattern == default.background.pattern
         && preset.background.pattern_color == default.background.pattern_color
         && preset.background.pattern_size == default.background.pattern_size
     {
-        preset.layout = Layout::FixedSize;
         preset.format.set_width(1200.);
         preset.format.set_height(560.);
         preset.format.show_borders = false;
@@ -167,6 +185,16 @@ pub(super) fn setup_document_defaults(window: &RnAppWindow) {
 
 pub(super) fn apply_paper(window: &RnAppWindow) {
     change_paper(window, |background| *background = classroom_paper());
+}
+
+pub(super) fn use_infinite_canvas(window: &RnAppWindow) {
+    let Some(canvas) = window.active_tab_canvas() else {
+        return;
+    };
+    let mut flags = canvas.engine_mut().set_doc_layout(Layout::Infinite);
+    flags.store_modified = true;
+    flags.refresh_ui = true;
+    canvas.emit_handle_widget_flags(flags);
 }
 
 pub(super) fn change_paper(window: &RnAppWindow, change: impl FnOnce(&mut Background)) {
@@ -188,11 +216,7 @@ pub(super) fn setup_canvas(window: &RnAppWindow, canvas: &RnCanvas) {
     canvas.add_css_class("ola-board-view");
     let flags = {
         let mut engine = canvas.engine_mut();
-        if engine.document.config.layout == Layout::FixedSize {
-            engine.document.width = engine.document.config.format.width();
-            engine.document.height = engine.document.config.format.height();
-        }
-        engine.background_rendering_regenerate()
+        engine.doc_resize_to_fit_content() | engine.background_rendering_regenerate()
     };
     canvas.emit_handle_widget_flags(flags);
 

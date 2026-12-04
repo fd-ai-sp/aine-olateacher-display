@@ -272,28 +272,32 @@ pub fn classroom_paper() -> Background {
     }
 }
 
-/// Clear a classroom page in one undo step. An object crossing a page break
+/// Clear an infinite canvas or a classroom page in one undo step. An object crossing a page break
 /// belongs to the page containing its center.
 pub fn clear_page_content(engine: &mut Engine, page: i32) -> WidgetFlags {
     let doc = &engine.document;
-    let height = doc.config.format.height().max(1.);
-    let top = doc.y + f64::from(page) * height;
-    let bottom = top + height;
-    let bounds = Aabb::new(
-        Vector2::new(doc.x, top),
-        Vector2::new(doc.x + doc.width, bottom),
-    );
-    let keys: Vec<_> = engine
-        .store
-        .stroke_keys_as_rendered_intersecting_bounds(bounds)
-        .into_iter()
-        .filter(|key| {
-            engine
-                .store
-                .get_stroke_ref(*key)
-                .is_some_and(|stroke| (top..bottom).contains(&stroke.bounds().center().y))
-        })
-        .collect();
+    let keys = if doc.config.layout == crate::document::Layout::Infinite {
+        engine.store.stroke_keys_as_rendered()
+    } else {
+        let height = doc.config.format.height().max(1.);
+        let top = doc.y + f64::from(page) * height;
+        let bottom = top + height;
+        let bounds = Aabb::new(
+            Vector2::new(doc.x, top),
+            Vector2::new(doc.x + doc.width, bottom),
+        );
+        engine
+            .store
+            .stroke_keys_as_rendered_intersecting_bounds(bounds)
+            .into_iter()
+            .filter(|key| {
+                engine
+                    .store
+                    .get_stroke_ref(*key)
+                    .is_some_and(|stroke| (top..bottom).contains(&stroke.bounds().center().y))
+            })
+            .collect()
+    };
     if keys.is_empty() {
         return WidgetFlags::default();
     }

@@ -25,11 +25,15 @@ fn iterate() {
     }
 }
 
-fn capture_preview(window: &RnAppWindow, name: &str) {
+fn capture_preview(window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>), name: &str) {
     capture_preview_at_scale(window, name, 1.);
 }
 
-fn capture_preview_at_scale(window: &RnAppWindow, name: &str, scale: f32) {
+fn capture_preview_at_scale(
+    window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>),
+    name: &str,
+    scale: f32,
+) {
     let Some(directory) = std::env::var_os("OLA_TEST_PREVIEWS") else {
         return;
     };
@@ -119,6 +123,19 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         exercise_startup(&app);
         return;
     }
+    if std::env::var_os("OLA_TEST_NATIVE_INFINITE").is_some() {
+        let preset = rnote_engine::document::DocumentConfig {
+            layout: rnote_engine::document::Layout::FixedSize,
+            ..Default::default()
+        };
+        app.app_settings()
+            .unwrap()
+            .set_string(
+                "document-config-preset",
+                &serde_json::to_string(&preset).unwrap(),
+            )
+            .unwrap();
+    }
     let window = RnAppWindow::new(app.upcast_ref());
     window.init(true);
     window.set_default_size(1250, 760);
@@ -131,12 +148,52 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         iterate();
         return;
     }
+    if std::env::var_os("OLA_TEST_NATIVE_TOAST").is_some() {
+        exercise_toast_spacing(&window, "native-classroom-toast.png");
+        window.close();
+        iterate();
+
+        let compact = RnAppWindow::new(app.upcast_ref());
+        compact.init(true);
+        compact.set_default_size(720, 640);
+        compact.present();
+        wait_for(|| {
+            widgets(&compact)
+                .into_iter()
+                .find(|widget| widget.has_css_class("ola-dock") && widget.has_css_class("compact"))
+        });
+        exercise_toast_spacing(&compact, "native-classroom-toast-compact.png");
+        compact.close();
+        iterate();
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_ROTATION").is_some() {
+        exercise_rotation_at_paper_edge(&window);
+        window.close();
+        iterate();
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_DOCUMENT_MENU").is_some() {
+        exercise_document_menu(&window);
+        window.close();
+        iterate();
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_EXIT_TITLE").is_some() {
+        exercise_exit(&window);
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_INFINITE").is_some() {
+        exercise_infinite_canvas(&window);
+        window.close();
+        iterate();
+        return;
+    }
     if std::env::var_os("OLA_TEST_NATIVE_CLOUD").is_some() {
         if std::env::var_os("OLA_TEST_NATIVE_PASSWORD").is_some() {
             exercise_password_login(&window);
-        } else {
-            exercise_cloud_board(&window);
         }
+        exercise_cloud_board(&window);
         window.close();
         iterate();
         return;
@@ -381,6 +438,264 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+fn exercise_toast_spacing(window: &RnAppWindow, preview: &str) {
+    let overlay = window.overlays().toast_overlay();
+    let toast = window.overlays().dispatch_toast_text(
+        "未找到明确图形，已保留原笔迹",
+        Some(std::time::Duration::from_secs(8)),
+    );
+    let card = wait_for(|| {
+        widgets(&overlay).into_iter().find(|widget| {
+            widget.css_name() == "toast" && widget.is_mapped() && widget.height() > 0
+        })
+    });
+    // The native toast enters with a slide animation before settling.
+    glib::MainContext::default()
+        .block_on(glib::timeout_future(std::time::Duration::from_millis(400)));
+    let dock = widgets(window)
+        .into_iter()
+        .find(|widget| widget.has_css_class("ola-dock"))
+        .unwrap();
+    let dock = dock.compute_bounds(window).unwrap();
+    let card = card.compute_bounds(window).unwrap();
+    let gap = dock.y() - card.y() - card.height();
+    capture_preview(window, preview);
+    assert!(
+        gap >= 5.,
+        "the toast must clear the tool dock by at least 5 logical pixels, measured {gap}"
+    );
+    toast.dismiss();
+    iterate();
+}
+
+fn exercise_rotation_at_paper_edge(window: &RnAppWindow) {
+    use rnote_compose::{penevent::PenEvent, style::smooth::SmoothOptions};
+    use rnote_engine::strokes::{BrushStroke, Stroke};
+    use std::time::Instant;
+
+    let canvas = window.active_tab_canvas().unwrap();
+    let line =
+        PenPath::try_from_elements([150., 370.].map(|x| Element::new(Vector2::new(x, 62.), 1.)))
+            .unwrap();
+    let stroke = Stroke::BrushStroke(BrushStroke::from_penpath(
+        line,
+        Style::Smooth(SmoothOptions {
+            stroke_width: 10.,
+            ..Default::default()
+        }),
+    ));
+    let flags = {
+        let mut engine = canvas.engine_mut();
+        engine.set_doc_layout(rnote_engine::document::Layout::FixedSize)
+            | engine.import_generated_content(vec![(stroke, None)], false)
+            | engine.camera_set_offset(Vector2::new(-48., -72.))
+    };
+    canvas.emit_handle_widget_flags(flags);
+    let bounds = canvas
+        .engine_ref()
+        .extract_selection_content()
+        .unwrap()
+        .bounds()
+        .unwrap();
+    let center = bounds.center();
+    let handle = Vector2::new(center.x, bounds.maxs.y + 28.);
+    let rotated_handle = center - Vector2::new(handle.y - center.y, 0.);
+    let outside_paper = center - Vector2::Y * 90.;
+    let inside_paper = center + Vector2::Y * 90.;
+    assert!(outside_paper.y < canvas.engine_ref().document.y);
+    assert!(outside_paper.y > canvas.engine_ref().camera.viewport().mins.y + 4.);
+
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let renderer = window.renderer().unwrap();
+    let has_ink = |point: Vector2| {
+        let screen = canvas
+            .engine_ref()
+            .camera
+            .transform()
+            .transform_point2(point);
+        let sample = canvas
+            .compute_point(
+                window,
+                &gtk::graphene::Point::new(screen.x as f32, screen.y as f32),
+            )
+            .unwrap();
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(
+            &snapshot,
+            f64::from(window.width()),
+            f64::from(window.height()),
+        );
+        let rect = gtk::graphene::Rect::new(sample.x() - 4., sample.y() - 4., 8., 8.);
+        let texture = renderer.render_texture(&snapshot.to_node().unwrap(), Some(&rect));
+        let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        let (bytes, _) = downloader.download_bytes();
+        bytes
+            .as_ref()
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] > 240 && pixel[..3].iter().all(|channel| *channel < 64))
+    };
+    let send = |event: PenEvent| {
+        let (_, flags) = canvas
+            .engine_mut()
+            .handle_pen_event(event, None, Instant::now());
+        canvas.emit_handle_widget_flags(flags);
+    };
+    wait_for(|| has_ink(center - Vector2::X * 90.).then_some(()));
+    for point in [handle, rotated_handle] {
+        send(PenEvent::Down {
+            element: Element::new(point, 1.),
+            modifier_keys: Default::default(),
+        });
+    }
+    wait_for(|| has_ink(inside_paper).then_some(()));
+    capture_preview(window, "native-classroom-rotation-drag.png");
+    assert!(
+        has_ink(outside_paper),
+        "rotation clips visible ink above the paper edge"
+    );
+
+    send(PenEvent::Up {
+        element: Element::new(rotated_handle, 0.),
+        modifier_keys: Default::default(),
+    });
+    glib::MainContext::default()
+        .block_on(glib::timeout_future(std::time::Duration::from_millis(200)));
+    capture_preview(window, "native-classroom-rotation-released.png");
+    assert!(
+        has_ink(outside_paper),
+        "repainting clips rotated ink above the paper edge"
+    );
+    canvas.set_unsaved_changes(false);
+}
+
+fn document_popover(window: &RnAppWindow) -> gtk::Popover {
+    let menu = widgets(window)
+        .into_iter()
+        .find(|widget| widget.has_css_class("ola-document"))
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap();
+    menu.popup();
+    let popover = menu.popover().unwrap();
+    wait_for(|| popover.is_mapped().then_some(popover.clone()))
+}
+
+fn exercise_document_menu(window: &RnAppWindow) {
+    let menu = document_popover(window);
+    let labels: Vec<_> = widgets(&menu)
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+        .map(|label| label.label())
+        .collect();
+    for required in [
+        "新建板书",
+        "打开板书…",
+        "保存板书",
+        "另存为…",
+        "另存到云盘",
+        "按宽度适应",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == required),
+            "missing document action {required}"
+        );
+    }
+    for removed in [
+        "关闭当前板书",
+        "底板设置…",
+        "返回首页",
+        "最小化窗口",
+        "关闭窗口",
+    ] {
+        assert!(
+            !labels.iter().any(|label| label == removed),
+            "obsolete document action {removed}"
+        );
+    }
+    capture_preview(&menu, "native-classroom-document-menu.png");
+    menu.popdown();
+}
+
+fn exercise_infinite_canvas(window: &RnAppWindow) {
+    use rnote_compose::penevent::PenEvent;
+    use rnote_engine::{document::Layout, engine::EngineSnapshot};
+    use std::time::Instant;
+
+    let canvas = window.active_tab_canvas().unwrap();
+    assert_eq!(canvas.engine_ref().document.config.layout, Layout::Infinite);
+    let original_format = canvas.engine_ref().document.config.format.size();
+    for (index, direction) in [-Vector2::X, Vector2::X, -Vector2::Y, Vector2::Y]
+        .into_iter()
+        .enumerate()
+    {
+        let target = direction * original_format * 4.;
+        // Use the same camera operation as the canvas scroll adjustments.
+        for _ in 0..4 {
+            let flags = canvas.engine_mut().camera_set_offset_expand(target);
+            canvas.emit_handle_widget_flags(flags);
+            iterate();
+        }
+        let center = canvas.engine_ref().camera.viewport_center();
+        assert!(
+            center.dot(direction) > original_format.dot(direction.abs()),
+            "the viewport must travel beyond the original paper"
+        );
+        let end = center + Vector2::new(80., 45.);
+        for event in [
+            PenEvent::Down {
+                element: Element::new(center, 1.),
+                modifier_keys: Default::default(),
+            },
+            PenEvent::Down {
+                element: Element::new(end, 1.),
+                modifier_keys: Default::default(),
+            },
+            PenEvent::Up {
+                element: Element::new(end, 1.),
+                modifier_keys: Default::default(),
+            },
+        ] {
+            let (_, flags) = canvas
+                .engine_mut()
+                .handle_pen_event(event, None, Instant::now());
+            canvas.emit_handle_widget_flags(flags);
+        }
+        assert_eq!(
+            canvas.engine_ref().take_snapshot().stroke_components.len(),
+            index + 1
+        );
+    }
+    let context = glib::MainContext::default();
+    let encoder = canvas
+        .engine_ref()
+        .save_as_rnote_bytes("无限画布.rnote".into());
+    let saved = context.block_on(encoder).unwrap().unwrap();
+    let recovered = context
+        .block_on(EngineSnapshot::load_from_rnote_bytes(saved))
+        .unwrap();
+    assert_eq!(recovered.document.config.layout, Layout::Infinite);
+    assert_eq!(recovered.stroke_components.len(), 4);
+
+    let picker = window.overlays().penpicker();
+    let eraser = picker.eraser_toggle();
+    eraser.emit_clicked();
+    press(&popover(&eraser), "清屏");
+    assert!(
+        canvas
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .is_empty()
+    );
+    picker.undo_button().emit_clicked();
+    iterate();
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        4
+    );
+    canvas.set_unsaved_changes(false);
+}
+
 fn exercise_startup(app: &RnApp) {
     app.activate();
     let window = wait_for(|| app.active_window().and_downcast::<RnAppWindow>());
@@ -435,6 +750,10 @@ fn exercise_startup(app: &RnApp) {
 
 fn exercise_clear_page(window: &RnAppWindow) {
     let canvas = window.active_tab_canvas().unwrap();
+    let flags = canvas
+        .engine_mut()
+        .set_doc_layout(rnote_engine::document::Layout::FixedSize);
+    canvas.emit_handle_widget_flags(flags);
     let page_height = canvas.engine_ref().document.config.format.height();
     let flags = canvas.engine_mut().doc_add_page_fixed_size();
     canvas.emit_handle_widget_flags(flags);
@@ -799,15 +1118,17 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     let original = std::fs::read(&path).unwrap();
     canvas.load_in_text("还在讲的内容".into(), None).unwrap();
 
-    press(window, "课堂连接");
-    let _link = wait_for(|| {
-        widgets(&visible_dialog()?)
-            .into_iter()
-            .filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok())
-            .find(|link| link.is_mapped())
-    });
     let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
-    capture_preview_at_scale(window, "mock-classroom-qr.png", scale as f32);
+    if visible_dialog().is_none() {
+        press(window, "课堂连接");
+        wait_for(|| {
+            widgets(&visible_dialog()?)
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok())
+                .find(|link| link.is_mapped())
+        });
+        capture_preview_at_scale(window, "mock-classroom-qr.png", scale as f32);
+    }
     let account = wait_for(|| {
         let dialog = visible_dialog()?;
         widgets(&dialog)
@@ -849,6 +1170,35 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     assert!(imported.output_file().is_none());
     assert!(!imported.unsaved_changes());
     assert_ne!(std::fs::read(&path).unwrap(), original);
+
+    window.overlays().toast_overlay().dismiss_all();
+    press(&document_popover(window), "另存到云盘");
+    let save = wait_for(|| visible_dialog().filter(|dialog| dialog.title() == "另存到云盘"));
+    let name = widgets(&save)
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
+        .expect("the cloud copy can be named before saving");
+    assert_eq!(name.text().as_str(), "云盘三角形");
+    name.set_text("菜单另存测试");
+    capture_preview(window, "mock-classroom-save-to-cloud.png");
+    press(&save, "保存");
+    let result = wait_for(|| {
+        widgets(&window.overlays().toast_overlay())
+            .into_iter()
+            .find(|widget| widget.css_name() == "toast" && widget.is_mapped())
+            .and_then(|toast| {
+                widgets(&toast).into_iter().find_map(|widget| {
+                    widget.downcast::<gtk::Label>().ok().and_then(|label| {
+                        let title = label.label();
+                        (label.is_mapped() && !title.is_empty() && title != "白板已登录")
+                            .then_some(title)
+                    })
+                })
+            })
+    });
+    assert_eq!(result.as_str(), "板书已另存到云盘");
+    assert_eq!(window.active_tab_canvas().unwrap(), imported);
+    assert!(imported.output_file().is_none());
 }
 
 fn exercise_exit(window: &RnAppWindow) {
@@ -881,23 +1231,51 @@ fn exercise_exit(window: &RnAppWindow) {
         w.downcast::<gtk::Button>()
             .is_ok_and(|button| button.label().as_deref() == Some("保存并退出"))
     }));
+    let title = widgets(&dialog)
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
+        .expect("the board title must be editable in the exit prompt");
+    assert_eq!(title.text().as_str(), "随堂板书");
+    title.set_text("取消时不应用的标题");
     capture_preview(window, "feedback-exit-native.png");
     press(&dialog, "取消");
     iterate();
     assert!(window.is_visible() && canvas.unsaved_changes());
+    assert_eq!(canvas.doc_title_display(), "随堂板书");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
     exit.emit_clicked();
     iterate();
     let dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(window).unwrap();
+    let name = widgets(&dialog)
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
+        .unwrap();
+    name.set_text("../无效标题");
     press(&dialog, "保存并退出");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    assert!(dialog.is_mapped() && canvas.unsaved_changes());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let rename = std::env::var_os("OLA_TEST_NATIVE_RENAME_SAVE").is_some();
+    let final_name = if rename {
+        "更名后的板书"
+    } else {
+        "随堂板书.rnote"
+    };
+    name.set_text(final_name);
+    press(&dialog, "保存并退出");
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(if rename { 20 } else { 6 });
     while window.is_visible() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
         iterate();
     }
     assert!(!window.is_visible());
-    let saved = std::fs::read(&path).unwrap();
+    let saved = if rename {
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::read(scratch.path().join("更名后的板书.rnote")).unwrap()
+    } else {
+        std::fs::read(&path).unwrap()
+    };
     assert_ne!(saved, original);
     assert!(
         futures::executor::block_on(rnote_engine::engine::EngineSnapshot::load_from_rnote_bytes(

@@ -152,6 +152,7 @@ pub(super) struct Chrome {
     geometry_cursor: Option<gdk::Cursor>,
     selection_style: Cell<SelectorStyle>,
     geometry_hint: RefCell<Option<adw::Toast>>,
+    page_controls: gtk::Box,
     page_number: gtk::Label,
     page_previous: gtk::Button,
     page_next: gtk::Button,
@@ -404,6 +405,7 @@ impl Chrome {
             geometry_cursor: gdk::Cursor::from_name("crosshair", None),
             selection_style: Cell::default(),
             geometry_hint: RefCell::new(None),
+            page_controls: navigation,
             page_number,
             page_previous,
             page_next,
@@ -414,6 +416,8 @@ impl Chrome {
 
     pub(super) fn refresh_board_controls(&self, canvas: &RnCanvas) {
         let engine = canvas.engine_ref();
+        self.page_controls
+            .set_visible(engine.document.config.layout != Layout::Infinite);
         let (page, pages) = page_counts(&engine);
         self.page_number
             .set_text(&format!("{} / {pages}", page + 1));
@@ -822,51 +826,68 @@ fn document_menu(window: &RnAppWindow) -> gtk::MenuButton {
         .sync_create()
         .build();
 
-    let model = gio::Menu::new();
-    let files = gio::Menu::new();
-    for (text, action) in [
+    let cloud_save = gio::SimpleAction::new("ola-save-to-cloud", None);
+    cloud_save.connect_activate(glib::clone!(
+        #[weak]
+        window,
+        move |_, _| classroom_cloud::show_board_save(&window)
+    ));
+    window.add_action(&cloud_save);
+
+    let popup = gtk::Popover::new();
+    popup.add_css_class("ola-document-popover");
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 9);
+    card.add_css_class("ola-document-menu");
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = label("板书文件", "ola-document-heading");
+    title.set_hexpand(true);
+    title.set_xalign(0.);
+    heading.append(&title);
+    let close = icon_button("x", "关闭板书菜单", 16);
+    close.connect_clicked(glib::clone!(
+        #[weak]
+        popup,
+        move |_| popup.popdown()
+    ));
+    heading.append(&close);
+    card.append(&heading);
+
+    let actions = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    for (index, (text, action)) in [
+        ("保存板书", "win.save-doc"),
+        ("另存到云盘", "win.ola-save-to-cloud"),
         ("新建板书", "win.new-doc"),
         ("打开板书…", "win.open-doc"),
-        ("保存板书", "win.save-doc"),
         ("另存为…", "win.save-doc-as"),
-        ("关闭当前板书", "win.active-tab-close"),
-    ] {
-        files.append(Some(text), Some(action));
+        ("按宽度适应", "win.zoom-fit-width"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let button = gtk::Button::with_label(text);
+        button.add_css_class("ola-document-action");
+        if index == 0 {
+            button.add_css_class("ola-primary");
+        }
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            popup,
+            #[weak]
+            window,
+            move |_| {
+                popup.popdown();
+                let _ = gtk::prelude::WidgetExt::activate_action(&window, action, None);
+            }
+        ));
+        actions.attach(&button, index as i32 % 2, index as i32 / 2, 1, 1);
     }
-    model.append_section(None, &files);
-
-    let paper = gio::Menu::new();
-    paper.append(Some("底板设置…"), Some("win.open-settings"));
-    paper.append(Some("返回首页"), Some("win.return-origin-page"));
-    paper.append(Some("按宽度适应"), Some("win.zoom-fit-width"));
-    model.append_section(None, &paper);
-
-    let preset = gio::SimpleAction::new("ola-background", None);
-    preset.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        move |_, _| classroom::apply_paper(&window)
-    ));
-    window.add_action(&preset);
-    let close = gio::SimpleAction::new("ola-close-window", None);
-    close.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        move |_, _| window.close()
-    ));
-    window.add_action(&close);
-    let minimize = gio::SimpleAction::new("ola-minimize", None);
-    minimize.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        move |_, _| window.minimize()
-    ));
-    window.add_action(&minimize);
-    let windows = gio::Menu::new();
-    windows.append(Some("最小化窗口"), Some("win.ola-minimize"));
-    windows.append(Some("关闭窗口"), Some("win.ola-close-window"));
-    model.append_section(None, &windows);
-    menu.set_menu_model(Some(&model));
+    card.append(&actions);
+    popup.set_child(Some(&card));
+    menu.set_popover(Some(&popup));
     menu
 }
 

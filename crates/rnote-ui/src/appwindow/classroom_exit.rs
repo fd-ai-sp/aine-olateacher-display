@@ -1,8 +1,9 @@
+use super::classroom::board_file_name;
 use super::classroom_chrome::icon;
 use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper, dialogs};
 use adw::prelude::*;
 use futures::channel::oneshot;
-use gtk4::{self as gtk, glib, pango};
+use gtk4::{self as gtk, glib};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -61,21 +62,26 @@ pub(super) async fn confirm_save(
     if documents.is_empty() {
         return true;
     }
-    match ask(window, documents, change).await {
+    let (choice, names) = ask(window, documents, change).await;
+    match choice {
         SaveChoice::Cancel => false,
         SaveChoice::Discard => true,
         SaveChoice::Save => {
             // Keep the board and its tools from accepting edits while its snapshot is written.
             let content = window.overview();
             content.set_sensitive(false);
-            let saved = save_documents(window, documents).await;
+            let saved = save_documents(window, documents, &names).await;
             content.set_sensitive(true);
             saved
         }
     }
 }
 
-async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) -> SaveChoice {
+async fn ask(
+    window: &RnAppWindow,
+    documents: &[RnCanvas],
+    change: BoardChange,
+) -> (SaveChoice, Vec<String>) {
     let (title_text, symbol, save_text) = change.prompt();
     let dialog = adw::Dialog::builder()
         .title(title_text)
@@ -106,20 +112,21 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) 
     card.append(&note);
 
     let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    let mut names = Vec::with_capacity(documents.len());
     for canvas in documents {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("ola-exit-document");
         row.append(&icon("pdf", 17));
-        let name = canvas
-            .output_file()
-            .and_then(|file| file.basename())
-            .map_or_else(
-                || canvas.doc_title_display(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-        let label = gtk::Label::new(Some(&name));
-        label.set_ellipsize(pango::EllipsizeMode::Middle);
-        row.append(&label);
+        let name = gtk::Entry::builder()
+            .text(canvas.doc_title_display())
+            .placeholder_text("板书标题")
+            .hexpand(true)
+            .activates_default(true)
+            .max_length(160)
+            .build();
+        name.update_property(&[gtk::accessible::Property::Label("板书标题")]);
+        row.append(&name);
+        names.push(name);
         list.append(&row);
     }
     let scroller = gtk::ScrolledWindow::builder()
@@ -129,6 +136,11 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) 
         .propagate_natural_height(true)
         .build();
     card.append(&scroller);
+    let error = gtk::Label::new(Some("请输入有效的板书标题"));
+    error.set_xalign(0.);
+    error.add_css_class("error");
+    error.set_visible(false);
+    card.append(&error);
 
     let choices = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     choices.set_homogeneous(true);
@@ -140,12 +152,28 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) 
     ] {
         let button = gtk::Button::with_label(label);
         button.add_css_class(style);
+        if matches!(choice, SaveChoice::Save) {
+            dialog.set_default_widget(Some(&button));
+        }
         button.connect_clicked(glib::clone!(
             #[weak]
             dialog,
+            #[weak]
+            error,
             #[strong]
             picked,
+            #[strong]
+            names,
             move |_| {
+                if matches!(choice, SaveChoice::Save)
+                    && let Some(name) = names
+                        .iter()
+                        .find(|name| board_file_name(&name.text()).is_none())
+                {
+                    error.set_visible(true);
+                    name.grab_focus();
+                    return;
+                }
                 picked.set(choice);
                 dialog.close();
             }
@@ -162,12 +190,21 @@ async fn ask(window: &RnAppWindow, documents: &[RnCanvas], change: BoardChange) 
         }
     });
     dialog.present(Some(window));
-    receive.await.unwrap_or(SaveChoice::Cancel)
+    let choice = receive.await.unwrap_or(SaveChoice::Cancel);
+    let names = names
+        .iter()
+        .filter_map(|name| board_file_name(&name.text()))
+        .collect();
+    (choice, names)
 }
 
-async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas]) -> bool {
-    for canvas in documents {
-        if let Some(file) = canvas.output_file() {
+async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas], names: &[String]) -> bool {
+    for (canvas, name) in documents.iter().zip(names) {
+        // Changing the title uses Save As so the original file is kept.
+        if let Some(file) = canvas.output_file().filter(|file| {
+            file.basename()
+                .is_some_and(|basename| basename.to_string_lossy().eq_ignore_ascii_case(name))
+        }) {
             window.overlays().progressbar_start_pulsing();
             let result = canvas.save_document_to_file(&file).await;
             window.overlays().progressbar_finish();
@@ -181,7 +218,7 @@ async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas]) -> bool {
                 }
             }
         } else {
-            dialogs::export::dialog_save_doc_as(window, canvas).await;
+            dialogs::export::dialog_save_doc_as_with_name(window, canvas, Some(name)).await;
         }
         if canvas.unsaved_changes() {
             return false;

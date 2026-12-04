@@ -10,15 +10,21 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-import cv2
-import numpy as np
-
-from check_cloud_login import Cloud, TENANT, USERS
+from check_cloud_login import Cloud, TENANT, USERS, WHITEBOARDS
 
 REPO = Path(__file__).resolve().parents[2]
 
+class NativeCloud(Cloud):
+    def end_headers(self):
+        # The HTTP/1.0 fixture closes its sockets after each response.
+        self.send_header("Connection", "close")
+        super().end_headers()
+
+    def check_board_snapshot(self, snapshot):
+        assert any(stroke.get("value") for stroke in snapshot["stroke_components"])
+
 def start_fixture():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Cloud)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NativeCloud)
     server.attempts = {}
     server.pc_image = server.pc_bytes = None
     item_id = "1900000000000000015"
@@ -36,6 +42,9 @@ def start_fixture():
     return server
 
 def approve_from_preview(server, preview, scale):
+    import cv2
+    import numpy as np
+
     pixels = cv2.imdecode(np.fromfile(preview, np.uint8), cv2.IMREAD_GRAYSCALE)
     height, width = pixels.shape
     pixels = pixels[
@@ -96,6 +105,10 @@ def main():
                 time.sleep(.05)
             approve_from_preview(server, preview, args.scale)
         assert process.wait(timeout=110) == 0, "native GTK test failed"
+        original, copy = server.whiteboard_nodes
+        assert original["name"] == "云盘三角形.rnote"
+        assert copy["name"] == "菜单另存测试.rnote"
+        assert copy["parentId"] == WHITEBOARDS and copy["id"] != original["id"]
     finally:
         if process.poll() is None:
             process.terminate()
