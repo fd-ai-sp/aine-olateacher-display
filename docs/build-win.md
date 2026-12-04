@@ -92,9 +92,11 @@ environment provided by MSYS2, so it is not portable.
 
 Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. **更多** groups classroom resources, board files, display options and whiteboard tools. The **触屏与视图** section remembers the **43 寸** or **56 寸** touch target setting. Use **更多 → 底板设置** for paper controls and **框选转几何图** to fit selected ink or a bitmap region. The plus button adds one blank page while the camera stays on the current page.
 
-Windows starts the board save and open dialogs in `%USERPROFILE%\.olabn`. Automatic drafts go into its `drafts` subdirectory. On startup the editor can recover earlier drafts from the previous cache and reopen 「随堂板书」 from the new directory or the earlier `OlaTeacherDisplay` data directory. The editor opens both `.olabn` and `.rnote` boards.
+Windows opens the editor fullscreen. The button immediately to the left of Exit restores the window. The board file dialogs start in `OlaWhiteboardData` beside the launched EXE.
 
-Each run writes a timestamped log under `%USERPROFILE%\.olabn\logs` with the application version, renderer, operation checkpoints, GTK diagnostics and any Rust panic.
+The editor updates `OlaWhiteboardData\default.olabn` every two minutes by default and saves the latest changes on exit. Normal startup reopens this board. An explicitly opened `.olabn` or `.rnote` file takes precedence and remains available for manual saves. Earlier board files can be opened manually.
+
+`OlaWhiteboardData` also stores settings, cache, recoverable drafts, and per-run `logs` with the version, renderer, GTK diagnostics, and Rust panics.
 
 ## Windows classroom package
 
@@ -115,7 +117,7 @@ $payload = (Resolve-Path 'target/classroom/OlaWhiteboard-Windows-x64').Path
 & makensis.exe /INPUTCHARSET UTF8 "/DClassroomPayload=$payload" build-aux/classroom_portable.nsi
 ```
 
-The EXE is written beside the payload directory. Keep the adjacent `OlaWhiteboardData` directory for existing portable preferences and recovery files. New local board saves default to the current user's `.olabn` directory.
+The EXE is written beside the payload directory. Keep the EXE and the adjacent `OlaWhiteboardData` folder together when moving the app to a USB drive or another computer.
 
 ### Current-user installer
 

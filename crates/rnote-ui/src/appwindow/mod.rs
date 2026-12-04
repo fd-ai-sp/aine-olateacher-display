@@ -439,11 +439,13 @@ impl RnAppWindow {
             .transfer_page(page, other_view, position);
     }
 
+    #[cfg(any(not(windows), test))]
     pub(crate) fn n_tabs_open(&self) -> usize {
         self.imp().overlays.tabview().pages().n_items() as usize
     }
 
     /// Returns a vector of all tabs of the current windows
+    #[cfg(not(windows))]
     pub(crate) fn get_all_tabs(&self) -> Vec<RnCanvasWrapper> {
         let n_tabs = self.n_tabs_open();
         let mut tabs = Vec::with_capacity(n_tabs);

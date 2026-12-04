@@ -61,21 +61,18 @@ mod imp {
         fn activate(&self) {
             self.parent_activate();
 
-            // Reopen the default board, including the location used by earlier Windows versions.
+            // Reopen the board from this copy of the app, including earlier portable defaults.
             #[cfg(windows)]
-            let previous_board = {
-                let legacy = glib::user_data_dir()
-                    .join("OlaTeacherDisplay")
-                    .join("随堂板书.rnote");
-                let home_board = crate::env::whiteboard_dir()
-                    .ok()
-                    .map(|dir| dir.join("随堂板书.olabn"));
-                home_board
-                    .into_iter()
-                    .chain([legacy])
-                    .find(|path| path.is_file())
-                    .map(gio::File::for_path)
-            };
+            let previous_board = crate::env::whiteboard_dir().ok().and_then(|dir| {
+                [
+                    dir.join(crate::env::DEFAULT_BOARD_NAME),
+                    dir.join("随堂板书.olabn"),
+                    dir.join("OlaTeacherDisplay").join("随堂板书.rnote"),
+                ]
+                .into_iter()
+                .find(|path| path.is_file())
+                .map(gio::File::for_path)
+            });
             #[cfg(not(windows))]
             let previous_board = None;
             self.new_appwindow_init_show(previous_board);
@@ -169,6 +166,8 @@ mod imp {
                     "Whiteboard window mapped"
                 );
             });
+            #[cfg(windows)]
+            appwindow.fullscreen();
             appwindow.present();
 
             glib::spawn_future_local(clone!(

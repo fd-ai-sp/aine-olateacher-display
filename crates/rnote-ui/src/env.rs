@@ -1,5 +1,6 @@
 // Imports
 use crate::config;
+#[cfg(not(windows))]
 use anyhow::Context;
 use path_absolutize::Absolutize;
 use std::ffi::OsStr;
@@ -7,13 +8,28 @@ use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 use tracing::debug;
 
-/// Board data and diagnostics belong to the current account even in portable mode.
+#[cfg(windows)]
+pub(crate) const DEFAULT_BOARD_NAME: &str = "default.olabn";
+
+/// The portable launcher supplies its own directory because the editor runs from a temporary extraction.
+#[cfg(windows)]
+pub(crate) fn whiteboard_dir() -> anyhow::Result<PathBuf> {
+    if let Some(dir) = env::var_os("OLA_WHITEBOARD_DATA_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    {
+        return Ok(dir);
+    }
+    Ok(exec_parent_dir()?.join("OlaWhiteboardData"))
+}
+
+#[cfg(not(windows))]
 pub(crate) fn whiteboard_dir() -> anyhow::Result<PathBuf> {
     let home = env::home_dir().context("Unable to locate the user's home directory")?;
     Ok(home.join(".olabn"))
 }
 
-/// Start Windows board file pickers in the user directory.
+/// Start Windows board file pickers in the portable data directory.
 pub(crate) fn default_board_folder() -> Option<gtk4::gio::File> {
     if !cfg!(windows) {
         return None;
@@ -86,6 +102,9 @@ pub(crate) fn locale_dir() -> anyhow::Result<PathBuf> {
 }
 
 pub(crate) fn cache_dir() -> anyhow::Result<PathBuf> {
+    #[cfg(windows)]
+    let cache_dir = whiteboard_dir()?.join("cache");
+    #[cfg(not(windows))]
     let cache_dir = match env::var("XDG_CACHE_HOME") {
         Ok(p) => PathBuf::from(p),
         Err(_) => {
@@ -99,7 +118,7 @@ pub(crate) fn cache_dir() -> anyhow::Result<PathBuf> {
             "Cache directory '{}' not yet present, creating..",
             cache_dir.display()
         );
-        fs::create_dir(&cache_dir)?;
+        fs::create_dir_all(&cache_dir)?;
         debug!("Created cache directory '{}'", cache_dir.display());
     }
     Ok(cache_dir)
@@ -137,9 +156,18 @@ pub(crate) fn setup_env() -> anyhow::Result<()> {
     if cfg!(target_os = "windows") {
         let data_dir = data_dir()?;
         let lib_dir = lib_dir()?;
+        #[cfg(windows)]
+        let board_dir = whiteboard_dir()?;
 
         // SAFETY: this setup only happens while still being single-threaded
         unsafe {
+            #[cfg(windows)]
+            {
+                std::env::set_var("XDG_DATA_HOME", &board_dir);
+                std::env::set_var("XDG_CACHE_HOME", board_dir.join("cache"));
+                std::env::set_var("XDG_CONFIG_HOME", board_dir.join("config"));
+                std::env::set_var("GSETTINGS_BACKEND", "keyfile");
+            }
             std::env::set_var("XDG_DATA_DIRS", data_dir);
             std::env::set_var(
                 "GDK_PIXBUF_MODULEDIR",

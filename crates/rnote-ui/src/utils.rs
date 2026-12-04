@@ -32,12 +32,13 @@ pub(crate) fn find_drafts() -> Vec<PathBuf> {
     let drafts_dir = crate::env::drafts_dir()
         .inspect_err(|err| error!("Unable to retrieve drafts directory: {err}"))
         .ok();
-    // Expose existing portable and installed drafts without moving their files.
+    // Earlier portable releases kept drafts under the application cache.
     let legacy = if cfg!(windows) {
-        crate::env::cache_dir()
-            .ok()
-            .map(|dir| dir.join(crate::config::APP_NAME).join("drafts"))
-            .filter(|path| Some(path) != drafts_dir.as_ref())
+        crate::env::whiteboard_dir().ok().map(|dir| {
+            dir.join("cache")
+                .join(crate::config::APP_NAME)
+                .join("drafts")
+        })
     } else {
         None
     };

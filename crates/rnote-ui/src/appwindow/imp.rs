@@ -12,7 +12,9 @@ use rnote_engine::engine::EngineConfigShared;
 use rnote_engine::pens::PenStyle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use tracing::{debug, error, trace};
+#[cfg(not(windows))]
+use tracing::trace;
+use tracing::{debug, error};
 
 #[derive(Debug, CompositeTemplate)]
 #[template(resource = "/com/github/flxzt/rnote/ui/appwindow.ui")]
@@ -45,6 +47,7 @@ pub(crate) struct RnAppWindow {
     pub(crate) autosave_source_id: RefCell<Option<glib::SourceId>>,
     pub(crate) periodic_configsave_source_id: RefCell<Option<glib::SourceId>>,
     pub(crate) save_in_progress: Cell<bool>,
+    #[cfg(not(windows))]
     pub(crate) save_in_progress_toast: RefCell<Option<adw::Toast>>,
     pub(crate) close_in_progress: Cell<bool>,
 
@@ -93,6 +96,7 @@ impl Default for RnAppWindow {
             autosave_source_id: RefCell::new(None),
             periodic_configsave_source_id: RefCell::new(None),
             save_in_progress: Cell::new(false),
+            #[cfg(not(windows))]
             save_in_progress_toast: RefCell::new(None),
             close_in_progress: Cell::new(false),
 
@@ -392,14 +396,22 @@ impl WidgetImpl for RnAppWindow {}
 impl WindowImpl for RnAppWindow {
     fn close_request(&self) -> glib::Propagation {
         let obj = self.obj().to_owned();
-        #[cfg(windows)]
-        if self.board_switch_in_progress.get() {
-            return glib::Propagation::Stop;
-        }
         if self.close_in_progress.get() {
             return glib::Propagation::Stop;
         }
 
+        #[cfg(windows)]
+        if !self.board_switch_in_progress.get() {
+            glib::spawn_future_local(clone!(
+                #[weak(rename_to=appwindow)]
+                obj,
+                async move {
+                    appwindow.confirm_close().await;
+                }
+            ));
+        }
+
+        #[cfg(not(windows))]
         if obj.tabs_any_saves_in_progress() {
             obj.connect_notify_local(Some("save-in-progress"), move |appwindow, _| {
                 if !appwindow.save_in_progress() {
@@ -456,49 +468,92 @@ impl RnAppWindow {
     fn update_autosave_handler(&self) {
         let obj = self.obj();
 
-        if let Some(removed_id) = self.autosave_source_id.borrow_mut().replace(
-            glib::source::timeout_add_seconds_local(
-                self.autosave_interval_secs.get(),
-                clone!(#[weak(rename_to=appwindow)] obj, #[upgrade_or] glib::ControlFlow::Break, move || {
-                    #[cfg(windows)]
-                    if appwindow.imp().board_switch_in_progress.get() {
-                        return glib::ControlFlow::Continue;
-                    }
-                    // save for all tabs opened in the current window that have unsaved changes
-                    let tabs = appwindow.get_all_tabs();
+        if let Some(removed_id) =
+            self.autosave_source_id
+                .borrow_mut()
+                .replace(glib::source::timeout_add_seconds_local(
+                    self.autosave_interval_secs.get(),
+                    clone!(
+                        #[weak(rename_to=appwindow)]
+                        obj,
+                        #[upgrade_or]
+                        glib::ControlFlow::Break,
+                        move || {
+                            #[cfg(windows)]
+                            appwindow.imp().autosave_default_board();
+                            #[cfg(not(windows))]
+                            appwindow.imp().autosave_tabs();
 
-                    for (i, tab) in tabs.iter().enumerate() {
-                        let canvas = tab.canvas();
-                        if !canvas.unsaved_changes() {
-                            continue;
+                            glib::ControlFlow::Continue
                         }
-                        if let Some(output_file) = canvas.output_file() {
-                            trace!(
-                                "there are unsaved changes on the tab {:?} with a file on disk, saving",i
-                            );
-                            glib::spawn_future_local(clone!(#[weak] canvas, #[weak] appwindow ,async move {
-                                if let Err(e) = canvas.save_document_to_file(&output_file).await {
-                                    error!("Saving document failed, Err: `{e:?}`");
-                                    canvas.set_output_file(None);
-                                    appwindow
-                                        .overlays()
-                                        .dispatch_toast_error(&gettext("Saving document failed"));
-                                };
-                            }));
-                        } else {
-                            glib::spawn_future_local(clone!(#[weak] canvas, async move {
-                            if let Err(err) = canvas.save_draft().await {
-                                error!("Saving draft failed: {err}");
-                            }
-                            }));
-                        }
-                    }
-
-                    glib::ControlFlow::Continue
-                }),
-            ),
-        ) {
+                    ),
+                ))
+        {
             removed_id.remove();
+        }
+    }
+
+    #[cfg(windows)]
+    fn autosave_default_board(&self) {
+        if self.board_switch_in_progress.get() || self.close_in_progress.get() {
+            return;
+        }
+        let appwindow = self.obj();
+        let Some(canvas) = appwindow.active_tab_canvas() else {
+            return;
+        };
+        glib::spawn_future_local(clone!(
+            #[weak]
+            canvas,
+            #[weak]
+            appwindow,
+            async move {
+                if let Err(error) = canvas.save_default_board().await {
+                    error!(%error, "Autosaving the portable board failed");
+                    appwindow
+                        .overlays()
+                        .dispatch_toast_error("自动保存板书失败");
+                }
+            }
+        ));
+    }
+
+    #[cfg(not(windows))]
+    fn autosave_tabs(&self) {
+        let appwindow = self.obj();
+        for (i, tab) in appwindow.get_all_tabs().iter().enumerate() {
+            let canvas = tab.canvas();
+            if !canvas.unsaved_changes() {
+                continue;
+            }
+            if let Some(output_file) = canvas.output_file() {
+                trace!("tab {i} has unsaved changes and a file on disk, saving");
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    canvas,
+                    #[weak]
+                    appwindow,
+                    async move {
+                        if let Err(e) = canvas.save_document_to_file(&output_file).await {
+                            error!("Saving document failed, Err: `{e:?}`");
+                            canvas.set_output_file(None);
+                            appwindow
+                                .overlays()
+                                .dispatch_toast_error(&gettext("Saving document failed"));
+                        }
+                    }
+                ));
+            } else {
+                glib::spawn_future_local(clone!(
+                    #[weak]
+                    canvas,
+                    async move {
+                        if let Err(err) = canvas.save_draft().await {
+                            error!("Saving draft failed: {err}");
+                        }
+                    }
+                ));
+            }
         }
     }
 

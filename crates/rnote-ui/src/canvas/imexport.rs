@@ -2,7 +2,7 @@
 use super::RnCanvas;
 use crate::RnAppWindow;
 use futures::channel::oneshot;
-use gtk4::{gio, prelude::*};
+use gtk4::{gio, prelude::*, subclass::prelude::ObjectSubclassIsExt};
 use p2d::math::Vector2;
 use rnote_compose::ext::Vector2Ext;
 use rnote_engine::WidgetFlags;
@@ -39,6 +39,8 @@ impl RnCanvas {
         self.set_output_file(file_path.map(gio::File::for_path));
         self.dismiss_output_file_modified_toast();
         self.set_unsaved_changes(false);
+        #[cfg(windows)]
+        self.imp().default_save_revision.set(None);
         self.set_empty(false);
 
         Ok(widget_flags)
@@ -228,20 +230,12 @@ impl RnCanvas {
         self.set_save_in_progress(true);
         debug!("Saving draft to '{}'..", drafts_dir.display());
 
-        let rnote_bytes_receiver = self.engine_ref().save_as_rnote_bytes(draft_name);
-        let file_write_operation = async {
-            let bytes = rnote_bytes_receiver.await??;
-            crate::utils::atomic_save_to_file_future(&draft_file, bytes).await
-        };
-
-        if let Err(err) = file_write_operation.await {
-            self.set_save_in_progress(false);
-            debug!("Saving draft aborted");
-            return Err(err);
-        }
-        debug!("Saving draft has finished successfully");
+        let result = self
+            .write_board_snapshot(&draft_file, draft_name, false)
+            .await;
         self.set_save_in_progress(false);
-
+        result?;
+        debug!("Saving draft has finished successfully");
         Ok(true)
     }
 
@@ -267,6 +261,60 @@ impl RnCanvas {
         Ok(true)
     }
 
+    /// Update the portable working board without changing the destination of manual saves.
+    /// `false` means another save is running or the snapshot missed a newer edit.
+    #[cfg(windows)]
+    pub(crate) async fn save_default_board(&self) -> anyhow::Result<bool> {
+        if self.save_in_progress() {
+            return Ok(false);
+        }
+        if self.empty() && !self.unsaved_changes() {
+            return Ok(true);
+        }
+
+        let dir = crate::env::whiteboard_dir()?;
+        let path = dir.join(crate::env::DEFAULT_BOARD_NAME);
+        let default = gio::File::for_path(&path);
+        let is_current_output = self.output_file().is_some_and(|file| file.equal(&default));
+        let revision = self.imp().edit_revision.get();
+        if path.is_file()
+            && (self.imp().default_save_revision.get() == Some(revision)
+                || (is_current_output && !self.unsaved_changes()))
+        {
+            return Ok(true);
+        }
+
+        fs::create_dir_all(&dir)?;
+        if is_current_output {
+            if !self.save_document_to_file(&default).await? {
+                return Ok(false);
+            }
+        } else {
+            self.set_save_in_progress(true);
+            let result = self
+                .write_board_snapshot(&path, crate::env::DEFAULT_BOARD_NAME.into(), false)
+                .await;
+            self.set_save_in_progress(false);
+            result?;
+        }
+        self.imp().default_save_revision.set(Some(revision));
+        Ok(self.imp().edit_revision.get() == revision)
+    }
+
+    async fn write_board_snapshot(
+        &self,
+        path: &Path,
+        name: String,
+        expect_output_write: bool,
+    ) -> anyhow::Result<()> {
+        let receiver = self.engine_ref().save_as_rnote_bytes(name);
+        let bytes = receiver.await??;
+        if expect_output_write {
+            self.set_output_file_expect_write(true);
+        }
+        crate::utils::atomic_save_to_file_future(path, bytes).await
+    }
+
     /// Saves the document to the given file.
     ///
     /// Returns:
@@ -290,10 +338,7 @@ impl RnCanvas {
             self.set_save_in_progress(false);
             anyhow::anyhow!("Could not retrieve basename for file: `{file:?}`.")
         })?;
-        let rnote_bytes_receiver = self
-            .engine_ref()
-            .save_as_rnote_bytes(basename.to_string_lossy().to_string());
-
+        let revision = self.imp().edit_revision.get();
         let mut skip_set_output_file = false;
         if let Some(output_filepath) = self.output_file().and_then(|f| f.path())
             && crate::utils::paths_abs_eq(output_filepath, &filepath).unwrap_or(false)
@@ -303,14 +348,14 @@ impl RnCanvas {
 
         self.dismiss_output_file_modified_toast();
 
-        let file_write_operation = async {
-            let bytes = rnote_bytes_receiver.await??;
-            // The `output_file_expect_write` should theoretically be reset to `false` by the file watcher later.
-            self.set_output_file_expect_write(true);
-            crate::utils::atomic_save_to_file_future(&filepath, bytes).await
-        };
-
-        if let Err(err) = file_write_operation.await {
+        if let Err(err) = self
+            .write_board_snapshot(
+                &filepath,
+                basename.to_string_lossy().into_owned(),
+                skip_set_output_file,
+            )
+            .await
+        {
             self.set_save_in_progress(false);
             // If the file operations failed in any way, we make sure to clear the expect_write flag
             // because we can't know for sure if the output-file watcher will be able to.
@@ -328,7 +373,10 @@ impl RnCanvas {
             // first time or saving as another filename, until the subsequent save at least.
             self.set_output_file_expect_write(false);
         }
-        self.set_unsaved_changes(false);
+        // The engine snapshot was taken before the asynchronous serialization and disk write.
+        if self.imp().edit_revision.get() == revision {
+            self.set_unsaved_changes(false);
+        }
         self.set_save_in_progress(false);
         if let Err(err) = self.discard_draft() {
             error!(

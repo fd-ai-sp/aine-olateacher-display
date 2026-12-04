@@ -74,6 +74,7 @@ impl RnSidebar {
         glib::Object::new()
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn headerbar(&self) -> adw::HeaderBar {
         self.imp().headerbar.get()
     }

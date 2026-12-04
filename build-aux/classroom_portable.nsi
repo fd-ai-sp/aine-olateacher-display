@@ -164,11 +164,8 @@ Section
   System::Call 'kernel32::SetEnvironmentVariableW(w "TEMP", w "$PLUGINSDIR\Temp")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "TMP", w "$PLUGINSDIR\Temp")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "TMPDIR", w "$PLUGINSDIR\Temp")'
-  ; Keep board files and preferences with the portable copy.
-  System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_DATA_HOME", w "$1")'
-  System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_CACHE_HOME", w "$1\cache")'
-  System::Call 'kernel32::SetEnvironmentVariableW(w "XDG_CONFIG_HOME", w "$1\config")'
-  System::Call 'kernel32::SetEnvironmentVariableW(w "GSETTINGS_BACKEND", w "keyfile")'
+  ; The editor runs from the extraction directory but writes data beside this EXE.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "OLA_WHITEBOARD_DATA_DIR", w "$1")'
   SetOutPath "$9"
   ${GetParameters} $2
   ClearErrors

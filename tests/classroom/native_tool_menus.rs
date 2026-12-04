@@ -118,6 +118,25 @@ fn named(window: &RnAppWindow, id: &str) -> gtk::Button {
 
 #[test]
 fn native_dock_popups_open_switch_and_apply_tool_settings() {
+    if std::env::var_os("OLA_WHITEBOARD_DATA_DIR").is_none() {
+        let data = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "appwindow::classroom_tools::tests::native_dock_popups_open_switch_and_apply_tool_settings",
+                "--nocapture",
+            ])
+            .env("OLA_WHITEBOARD_DATA_DIR", data.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     gtk::init().unwrap();
     adw::init().unwrap();
     crate::setup_gresources().unwrap();
@@ -193,7 +212,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         iterate();
         return;
     }
-    if std::env::var_os("OLA_TEST_NATIVE_EXIT_TITLE").is_some() {
+    if std::env::var_os("OLA_TEST_NATIVE_AUTOSAVE").is_some() {
         exercise_exit(&window);
         return;
     }
@@ -838,6 +857,7 @@ fn exercise_infinite_canvas(window: &RnAppWindow) {
 fn exercise_startup(app: &RnApp) {
     app.activate();
     let window = wait_for(|| app.active_window().and_downcast::<RnAppWindow>());
+    assert_default_fullscreen(&window);
     if let Some(path) = std::env::var_os("OLA_TEST_NATIVE_REOPEN_PATH") {
         let expected = gio::File::for_path(path);
         let restored = wait_for(|| {
@@ -1374,6 +1394,8 @@ fn exercise_cloud_board(window: &RnAppWindow) {
 }
 
 fn exercise_exit(window: &RnAppWindow) {
+    use rnote_engine::engine::EngineSnapshot;
+
     let exit = named(window, "ola-exit-trigger");
     assert!(exit.child().unwrap().is::<gtk::Image>());
     let fullscreen = exit.prev_sibling().unwrap();
@@ -1387,76 +1409,120 @@ fn exercise_exit(window: &RnAppWindow) {
     let root =
         std::env::var_os("BOARD_WORK").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
     let scratch = tempfile::tempdir_in(root).unwrap();
-    let path = scratch.path().join("随堂板书.rnote");
+    let path = scratch.path().join("讲义.rnote");
+    let default_board =
+        std::path::PathBuf::from(std::env::var_os("OLA_WHITEBOARD_DATA_DIR").unwrap())
+            .join("default.olabn");
     let original = futures::executor::block_on(
-        rnote_engine::Engine::default().save_as_rnote_bytes("随堂板书.rnote".into()),
+        rnote_engine::Engine::default().save_as_rnote_bytes("讲义.rnote".into()),
     )
     .unwrap()
     .unwrap();
     std::fs::write(&path, &original).unwrap();
-    canvas.set_output_file(Some(gio::File::for_path(&path)));
-    canvas.set_unsaved_changes(true);
+    let blank = glib::MainContext::default()
+        .block_on(canvas.load_in_rnote_bytes(original.clone(), Some(&path)))
+        .unwrap();
+    canvas.emit_handle_widget_flags(blank);
+    let insert = |canvas: &crate::RnCanvas, text: &str, y: f64| {
+        let flags = {
+            let mut engine = canvas.engine_mut();
+            engine.change_pen_style(PenStyle::Brush)
+                | engine.insert_text(text.into(), Some(Vector2::new(100., y)))
+        };
+        canvas.emit_handle_widget_flags(flags);
+    };
+    let read_stroke_count = || {
+        let contents = std::fs::read(&default_board).ok()?;
+        let snapshot =
+            futures::executor::block_on(EngineSnapshot::load_from_rnote_bytes(contents)).unwrap();
+        Some(snapshot.stroke_components.len())
+    };
+    insert(&canvas, "定时保存的内容", 120.);
+    assert!(canvas.unsaved_changes());
+
+    // An unusable destination must leave the edited board open for another attempt.
+    window.set_autosave(false);
+    std::fs::create_dir(&default_board).unwrap();
     exit.emit_clicked();
-    iterate();
-    let dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(window).unwrap();
-    assert!(dialog.has_css_class("ola-exit-dialog"));
-    assert_eq!(dialog.title().as_str(), "退出欧拉白板");
-    assert!(widgets(&dialog).into_iter().any(|w| {
-        w.downcast::<gtk::Button>()
-            .is_ok_and(|button| button.label().as_deref() == Some("保存并退出"))
-    }));
-    let title = widgets(&dialog)
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
-        .expect("the board title must be editable in the exit prompt");
-    assert_eq!(title.text().as_str(), "随堂板书");
-    title.set_text("取消时不应用的标题");
-    capture_preview(window, "feedback-exit-native.png");
-    press(&dialog, "取消");
-    iterate();
+    wait_for(|| {
+        assert!(adw::prelude::AdwApplicationWindowExt::visible_dialog(window).is_none());
+        widgets(&window.overlays().toast_overlay())
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+            .find(|label| label.label() == "保存板书失败，请检查便携目录后重试")
+    });
     assert!(window.is_visible() && canvas.unsaved_changes());
-    assert_eq!(canvas.doc_title_display(), "随堂板书");
+    std::fs::remove_dir(&default_board).unwrap();
+
+    window.set_autosave_interval_secs(5);
+    window.set_autosave(true);
+    wait_for(|| (read_stroke_count() == Some(1)).then_some(()));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(
+        canvas.output_file().unwrap().path().as_deref(),
+        Some(path.as_path())
+    );
+
+    // A regular exit must include changes after the most recent timed save.
+    window.set_autosave(false);
+    insert(&canvas, "退出前的最后一笔", 240.);
+    assert_eq!(
+        canvas.engine_ref().take_snapshot().stroke_components.len(),
+        2
+    );
+    let app = window.app();
+    exit.emit_clicked();
+    wait_for(|| {
+        assert!(adw::prelude::AdwApplicationWindowExt::visible_dialog(window).is_none());
+        (!window.is_visible()).then_some(())
+    });
+    assert_eq!(read_stroke_count(), Some(2));
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
-    exit.emit_clicked();
-    iterate();
-    let dialog = adw::prelude::AdwApplicationWindowExt::visible_dialog(window).unwrap();
-    let name = widgets(&dialog)
-        .into_iter()
-        .find_map(|widget| widget.downcast::<gtk::Entry>().ok())
-        .unwrap();
-    name.set_text("../无效标题");
-    press(&dialog, "保存并退出");
-    assert!(dialog.is_mapped() && canvas.unsaved_changes());
-    assert_eq!(std::fs::read(&path).unwrap(), original);
-    let rename = std::env::var_os("OLA_TEST_NATIVE_RENAME_SAVE").is_some();
-    let final_name = if rename {
-        "更名后的板书"
-    } else {
-        "随堂板书.rnote"
-    };
-    name.set_text(final_name);
-    press(&dialog, "保存并退出");
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(if rename { 20 } else { 6 });
-    while window.is_visible() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        iterate();
-    }
-    assert!(!window.is_visible());
-    let saved = if rename {
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        std::fs::read(scratch.path().join("更名后的板书.olabn")).unwrap()
-    } else {
-        std::fs::read(&path).unwrap()
-    };
-    assert_ne!(saved, original);
-    assert!(
-        futures::executor::block_on(rnote_engine::engine::EngineSnapshot::load_from_rnote_bytes(
-            saved
-        ))
-        .is_ok()
+    app.activate();
+    let reopened = wait_for(|| app.active_window().and_downcast::<RnAppWindow>());
+    assert_default_fullscreen(&reopened);
+    let restored = wait_for(|| {
+        reopened.active_tab_canvas().filter(|canvas| {
+            canvas.output_file().and_then(|file| file.path()).as_deref()
+                == Some(default_board.as_path())
+        })
+    });
+    assert_eq!(
+        restored
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .len(),
+        2
     );
+    assert!(!restored.unsaved_changes());
+
+    glib::MainContext::default().block_on(async {
+        reopened.set_autosave(false);
+        insert(&restored, "写入中的快照", 360.);
+        let mut saving = std::pin::pin!(restored.save_default_board());
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+        insert(&restored, "写入期间新增的内容", 480.);
+        reopened.close();
+        assert!(!saving.await.unwrap());
+        assert!(restored.unsaved_changes());
+    });
+    wait_for(|| (!reopened.is_visible()).then_some(()));
+    assert_eq!(read_stroke_count(), Some(4));
+}
+
+fn assert_default_fullscreen(window: &RnAppWindow) {
+    wait_for(|| window.is_fullscreen().then_some(()));
+    let exit = named(window, "ola-exit-trigger");
+    let restore = exit
+        .prev_sibling()
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(restore.tooltip_text().as_deref(), Some("退出全屏"));
+    restore.emit_clicked();
+    wait_for(|| (!window.is_fullscreen()).then_some(()));
 }
 
 fn exercise_paper(window: &RnAppWindow, more: &gtk::Button) {

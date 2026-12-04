@@ -1,10 +1,10 @@
 use super::classroom_chrome::icon;
 use crate::filetype::board_file_name;
-use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper, dialogs};
+use crate::{RnAppWindow, RnCanvas, dialogs};
 use adw::prelude::*;
 use futures::channel::oneshot;
 use gtk4::{self as gtk, glib};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(Clone, Copy)]
 enum SaveChoice {
@@ -18,7 +18,6 @@ pub(super) enum BoardChange {
     Open,
     Import,
     New,
-    Exit,
 }
 
 impl BoardChange {
@@ -27,7 +26,6 @@ impl BoardChange {
             Self::Open => ("打开板书", "folder", "保存并打开"),
             Self::Import => ("导入板书", "folder", "保存并导入"),
             Self::New => ("新建板书", "plus", "保存并新建"),
-            Self::Exit => ("退出欧拉白板", "exit", "保存并退出"),
         }
     }
 }
@@ -38,18 +36,28 @@ pub(super) async fn confirm_close(window: &RnAppWindow) {
     if window.imp().close_in_progress.replace(true) {
         return;
     }
-    let documents: Vec<_> = window
-        .tabs_snapshot()
-        .into_iter()
-        .filter_map(|tab| {
-            let canvas = tab.child().downcast::<RnCanvasWrapper>().ok()?.canvas();
-            canvas.unsaved_changes().then_some(canvas)
-        })
-        .collect();
-    if confirm_save(window, &documents, BoardChange::Exit).await {
-        window.close_force();
-    } else {
-        window.imp().close_in_progress.set(false);
+    let content = window.overview();
+    content.set_sensitive(false);
+    let saved = async {
+        if let Some(canvas) = window.active_tab_canvas() {
+            // An in-flight save may only contain an earlier revision of the board.
+            while !canvas.save_default_board().await? {
+                glib::timeout_future(Duration::from_millis(40)).await;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    match saved {
+        Ok(()) => window.close_force(),
+        Err(error) => {
+            tracing::error!(%error, "Saving the portable board before exiting failed");
+            content.set_sensitive(true);
+            window.imp().close_in_progress.set(false);
+            window
+                .overlays()
+                .dispatch_toast_error("保存板书失败，请检查便携目录后重试");
+        }
     }
 }
 
@@ -213,7 +221,7 @@ async fn save_documents(window: &RnAppWindow, documents: &[RnCanvas], names: &[S
                 Ok(true) => (),
                 Ok(false) => return false,
                 Err(error) => {
-                    tracing::error!(%error, "Saving board before switching or exiting failed");
+                    tracing::error!(%error, "Saving board before switching failed");
                     window.overlays().dispatch_toast_error("保存板书失败");
                     return false;
                 }

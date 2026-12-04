@@ -71,6 +71,7 @@ use gtk4::{gio, glib, prelude::*};
 use tracing::{error, info};
 
 fn main() -> glib::ExitCode {
+    let setup_env = env::setup_env();
     if let Err(e) = diagnostics::init() {
         eprintln!("failed to setup tracing, Err: {e:?}");
     }
@@ -79,7 +80,7 @@ fn main() -> glib::ExitCode {
         pid = std::process::id(),
         "Whiteboard starting"
     );
-    if let Err(e) = env::setup_env() {
+    if let Err(e) = setup_env {
         error!(error = ?e, "Failed to set up the whiteboard environment");
     }
     if let Err(e) = setup_i18n() {

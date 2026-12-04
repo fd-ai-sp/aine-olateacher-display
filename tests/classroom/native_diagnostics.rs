@@ -2,20 +2,22 @@ use std::{fs, process::Command};
 
 #[cfg(windows)]
 #[test]
-fn local_board_storage_uses_the_profile_and_finds_portable_drafts() {
+fn local_board_storage_uses_the_portable_directory_and_finds_earlier_drafts() {
     let home = tempfile::tempdir().unwrap();
-    let cache = home.path().join("portable-cache");
+    let portable = tempfile::tempdir().unwrap();
+    let cache = portable.path().join("cache");
     let legacy = cache.join("rnote").join("drafts");
     fs::create_dir_all(&legacy).unwrap();
     fs::write(legacy.join("legacy.rnote"), b"").unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "native_diagnostics::check_profile_folders",
+            "native_diagnostics::check_portable_folders",
             "--ignored",
             "--nocapture",
         ])
         .env("USERPROFILE", home.path())
+        .env("OLA_WHITEBOARD_DATA_DIR", portable.path())
         .env("XDG_CACHE_HOME", &cache)
         .output()
         .unwrap();
@@ -25,16 +27,17 @@ fn local_board_storage_uses_the_profile_and_finds_portable_drafts() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(home.path().join(".olabn").join("drafts").is_dir());
+    assert!(portable.path().join("drafts").is_dir());
+    assert!(!home.path().join(".olabn").exists());
     assert!(legacy.join("legacy.rnote").is_file());
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "run in a child process with an isolated user profile"]
-fn check_profile_folders() {
+#[ignore = "run in a child process with an isolated portable directory"]
+fn check_portable_folders() {
     use gtk4::gio::prelude::FileExt;
-    let expected = std::env::home_dir().unwrap().join(".olabn");
+    let expected = std::path::PathBuf::from(std::env::var_os("OLA_WHITEBOARD_DATA_DIR").unwrap());
     assert_eq!(
         crate::env::default_board_folder().unwrap().path(),
         Some(expected.clone())
@@ -49,8 +52,14 @@ fn check_profile_folders() {
 }
 
 #[test]
-fn diagnostics_survive_an_uncaught_panic_in_an_isolated_profile() {
+fn diagnostics_survive_an_uncaught_panic() {
     let home = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let portable = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let data_path = portable.path().to_path_buf();
+    #[cfg(not(windows))]
+    let data_path = home.path().join(".olabn");
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -60,13 +69,14 @@ fn diagnostics_survive_an_uncaught_panic_in_an_isolated_profile() {
         ])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
+        .env("OLA_WHITEBOARD_DATA_DIR", &data_path)
         .env_remove("RUST_LOG")
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let dir = home.path().join(".olabn").join("logs");
+    let dir = data_path.join("logs");
     let [log]: [_; 1] = fs::read_dir(dir)
-        .expect("the whiteboard must create .olabn/logs in the current user's home")
+        .expect("the whiteboard must create logs in its data directory")
         .map(|file| file.unwrap().path())
         .collect::<Vec<_>>()
         .try_into()
@@ -76,6 +86,8 @@ fn diagnostics_survive_an_uncaught_panic_in_an_isolated_profile() {
     assert!(text.contains("Whiteboard GTK warning"));
     assert!(text.contains("Whiteboard panic test"));
     assert!(text.contains("native_diagnostics::record_logs_and_panic"));
+    #[cfg(windows)]
+    assert!(!home.path().join(".olabn").exists());
 }
 
 #[test]
