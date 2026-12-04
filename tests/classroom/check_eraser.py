@@ -6,15 +6,15 @@ from playwright.sync_api import expect, sync_playwright
 from check_components import screen
 
 
-def ink_at(page, x, y):
+def ink_at(page, x, y, selector="#objects > *"):
     """Test the rendered outlines, including SVG transforms, in document coordinates."""
-    return page.evaluate("""([x, y]) => {
+    return page.evaluate("""([x, y, selector]) => {
         const world = document.querySelector('#world');
         const screenPoint = new DOMPoint(x, y).matrixTransform(world.getScreenCTM());
-        return [...document.querySelectorAll('#objects > *')].some(node =>
+        return [...document.querySelectorAll(selector)].some(node =>
             node instanceof SVGGeometryElement &&
             node.isPointInStroke(screenPoint.matrixTransform(node.getScreenCTM().inverse())));
-    }""", [x, y])
+    }""", [x, y, selector])
 
 
 def draw_line(page, start, end, steps=1):
@@ -22,6 +22,53 @@ def draw_line(page, start, end, steps=1):
     page.mouse.down()
     page.mouse.move(*screen(page, end), steps=steps)
     page.mouse.up()
+
+
+def check_default_lesson(page):
+    title = page.get_by_text("三角形的内角和", exact=True)
+    question = page.get_by_text("求 ∠C 的度数。", exact=True)
+    result = page.get_by_text("= 60°", exact=True)
+    eraser = page.locator('button[data-tool="eraser"]')
+    expect(title).to_be_visible()
+    box = title.bounding_box()
+    eraser.click()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(title).to_be_hidden(timeout=1000)
+    expect(question).to_be_visible()
+    page.locator("#undo").click()
+    expect(title).to_be_visible()
+    page.locator("#redo").click()
+    expect(title).to_be_hidden()
+
+    assert ink_at(page, 280, 123, "#lesson path"), "the sample underline must be visible"
+    draw_line(page, [280, 106], [280, 145])
+    check_erased_lesson(page)
+    page.locator("#undo").click()
+    assert ink_at(page, 280, 123, "#lesson path")
+    page.locator("#redo").click()
+    check_erased_lesson(page)
+
+    eraser.click()
+    page.get_by_role("button", name="整对象擦", exact=True).click()
+    box = result.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(result).to_be_hidden()
+    assert ink_at(page, 207, 462, "#lesson path"), "whole-object erasing must keep the highlight beneath the result"
+    page.locator("#undo").click()
+    expect(result).to_be_visible()
+    page.mouse.click(*screen(page, [263, 462]))
+    assert not ink_at(page, 207, 462, "#lesson path"), "the highlight can be erased on its own"
+    expect(result).to_be_visible()
+    page.locator("#undo").click()
+    eraser.click()
+    page.get_by_role("button", name="分段擦", exact=True).click()
+
+
+def check_erased_lesson(page):
+    expect(page.get_by_text("三角形的内角和", exact=True)).to_be_hidden()
+    expect(page.get_by_text("求 ∠C 的度数。", exact=True)).to_be_visible()
+    assert not ink_at(page, 280, 123, "#lesson path"), "the sample underline must have a gap"
+    assert all(ink_at(page, x, y, "#lesson path") for x, y in [(105, 125), (460, 127)])
 
 
 def check_ink_click(page):
@@ -142,6 +189,7 @@ def check_compound_outlines(page):
 
 def exercise(page):
     page.set_viewport_size({"width": 1600, "height": 900})
+    check_default_lesson(page)
     check_ink_click(page)
     cx, cy, radius = check_circle_and_modes(page)
     check_sweep_and_cancel(page)
@@ -155,6 +203,9 @@ def exercise(page):
     assert ink_at(page, 350, 320) and not ink_at(page, 410, 320) and not ink_at(page, 550, 320)
     page.locator("#prev").click()
     assert not ink_at(page, cx + radius, cy) and ink_at(page, cx - radius, cy), "saved circle gap survives reopening"
+    while page.locator("#prev").is_enabled():
+        page.locator("#prev").click()
+    check_erased_lesson(page)
     check_compound_outlines(page)
 
 

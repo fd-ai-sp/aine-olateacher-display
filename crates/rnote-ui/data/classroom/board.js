@@ -76,6 +76,10 @@ function box(points) {
 function inBox(p, b, slack = 0) {
   return p.x >= b.x - slack && p.x <= b.x + b.w + slack && p.y >= b.y - slack && p.y <= b.y + b.h + slack;
 }
+function boxesOverlap(a, b, slack) {
+  return a.x <= b.x + b.w + slack && a.x + a.w >= b.x - slack &&
+    a.y <= b.y + b.h + slack && a.y + a.h >= b.y - slack;
+}
 function pathData(points) {
   return points.map((p, i) => (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
 }
@@ -1084,10 +1088,41 @@ function hasNotes(cur) {
     cur.items.some((o) => o.kind?.endsWith('triangle') && tri.every((v) => o.pts.some((p) => distance(v, p) < 9)))
   );
 }
+
+// Keep the original typography and measure it while the template is attached to the board.
+const lessonParts = Array.from($('lesson').children, (node) => {
+  const template = node.cloneNode(true);
+  const { x, y, width: w, height: h } = node.getBBox();
+  const bounds = { x, y, w, h };
+  if (node.localName === 'path') {
+    return { template, bounds, line: curveOutline(node), width: Number(node.getAttribute('stroke-width')) };
+  }
+  const corners = rectanglePoints(bounds);
+  return { template, bounds, line: [...corners, corners[0]], width: 0 };
+});
+
+// The live board and the native export use the same surviving template fragments.
+function renderLesson(p, layer) {
+  layer.replaceChildren();
+  if (!p.lesson) return;
+  for (const [index, part] of lessonParts.entries()) {
+    const paths = p.lessonCuts?.[index];
+    if (!paths) {
+      layer.append(part.template.cloneNode(true));
+      continue;
+    }
+    for (const line of paths) {
+      const fragment = part.template.cloneNode(true);
+      fragment.setAttribute('d', pathData(line));
+      layer.append(fragment);
+    }
+  }
+}
+
 function render() {
   const cur = page();
   $('world').setAttribute('transform', 'translate(' + (600 + viewOffset.x) + ' ' + (280 + viewOffset.y) + ') scale(' + model.zoom + ') translate(-600 -280)');
-  $('lesson').style.display = cur.lesson ? '' : 'none';
+  renderLesson(cur, $('lesson'));
   renderNotes(cur.lesson && hasNotes(cur));
   const objects = $('objects');
   const markers = cur.items.filter(o => o.brush === 'marker');
@@ -1280,6 +1315,20 @@ function outlineWidth(item) {
   return item.width ?? (item.kind === 'grid' ? 2.3 : 4.1);
 }
 
+// Sample a visible SVG curve in page units before applying the same cuts as on brush strokes.
+function curveOutline(curve) {
+  const length = curve.getTotalLength();
+  const steps = Math.max(2, Math.ceil(length / 3));
+  const matrix = curve.transform.baseVal.consolidate()?.matrix;
+  const line = Array.from({ length: steps + 1 }, (_, index) => {
+    const p = curve.getPointAtLength(length * index / steps);
+    const q = matrix ? p.matrixTransform(matrix) : p;
+    return point(q.x, q.y);
+  });
+  if (curve.localName === 'ellipse') line[steps] = line[0];
+  return line;
+}
+
 // Use the same visible constructions as the renderer. Sample only curved primitives;
 // grids, arrows and solid projections keep their separate lines and original vertices.
 function outlinePaths(item) {
@@ -1293,22 +1342,44 @@ function outlinePaths(item) {
   if (['circle', 'ellipse', 'foci_ellipse', 'quadbez', 'cubbez'].includes(item.kind)) {
     const node = $('objects').querySelector('[data-object="' + item.id + '"]');
     const curve = node.querySelector('[data-outline]') || node;
-    const length = curve.getTotalLength();
-    const steps = Math.max(2, Math.ceil(length / 3));
-    const matrix = curve.transform.baseVal.consolidate()?.matrix;
-    const line = Array.from({ length: steps + 1 }, (_, index) => {
-      const p = curve.getPointAtLength(length * index / steps);
-      const q = matrix ? p.matrixTransform(matrix) : p;
-      return point(q.x, q.y);
-    });
-    if (curve.localName === 'ellipse') line[steps] = line[0];
-    return [line];
+    return [curveOutline(curve)];
   }
   if (item.kind === 'rect' || item.kind === 'triangle' || item.kind === 'polygon' || schoolByKey.get(item.kind)?.polygon) {
     const corners = item.kind === 'rect' && pts.length === 2 ? rectanglePoints(bounds(item)) : pts;
     return [[...corners, corners[0]]];
   }
   return [pts];
+}
+
+// An absent entry keeps the original part, an empty list removes it, and a cut stroke
+// stores its surviving points. Existing boards have no edits until the teacher erases a part.
+function eraseLesson(from, to, whole) {
+  const current = page();
+  if (!current.lesson) return false;
+  const edits = current.lessonCuts ?? {};
+  const sweep = box([from, to]);
+  let changed = false;
+  // Work from front to back so a whole-object tap removes the text above its highlight.
+  for (let index = lessonParts.length - 1; index >= 0; index--) {
+    const { bounds, line, width } = lessonParts[index];
+    const paths = edits[index] ?? [line];
+    const radius = gesture.radius + width / 2;
+    if (!paths.length || !boxesOverlap(sweep, bounds, radius)) continue;
+    if (!width) {
+      const hit = inBox(from, bounds) || inBox(to, bounds) ||
+        line.some((p, i) => i && erasedInterval(line[i - 1], p, from, to, radius));
+      if (!hit) continue;
+      edits[index] = [];
+    } else {
+      const cuts = paths.map((points) => cutPath(points, from, to, radius));
+      if (cuts.every((cut) => cut === null)) continue;
+      edits[index] = whole ? [] : cuts.flatMap((cut, i) => cut ?? [paths[i]]);
+    }
+    changed = true;
+    if (whole && from === to) break;
+  }
+  if (changed) current.lessonCuts = edits;
+  return changed;
 }
 
 function eraseBetween(from, to) {
@@ -1322,9 +1393,7 @@ function eraseBetween(from, to) {
       gesture.outlines.set(item, entry);
     }
     const width = outlineWidth(item), radius = gesture.radius + width / 2;
-    const b = entry.bounds;
-    if (sweep.x > b.x + b.w + radius || sweep.x + sweep.w < b.x - radius ||
-        sweep.y > b.y + b.h + radius || sweep.y + sweep.h < b.y - radius) return [item];
+    if (!boxesOverlap(sweep, entry.bounds, radius)) return [item];
     entry.paths ??= outlinePaths(item);
     if (item.fill) {
       const hit = isInsidePolygon(from,entry.paths[0]) || isInsidePolygon(to,entry.paths[0]) ||
@@ -1344,7 +1413,7 @@ function eraseBetween(from, to) {
     }));
   });
   if (changed) page().items = remaining;
-  return changed;
+  return eraseLesson(from, to, false) || changed;
 }
 
 function advanceEraser(event) {
@@ -1365,10 +1434,11 @@ function eraseWholeObjects(from,to) {
     if (item === touched) return false;
     if (from === to) return true;
     const b = bounds(item), sweep = box([from,to]), r = gesture.radius;
-    if (b.x > sweep.x+sweep.w+r || b.x+b.w < sweep.x-r || b.y > sweep.y+sweep.h+r || b.y+b.h < sweep.y-r) return true;
+    if (!boxesOverlap(b, sweep, r)) return true;
     return !selectableLines(item).some(line => line.some((p,i) => i && erasedInterval(line[i-1],p,from,to,r)));
   });
-  return page().items.length !== original.length;
+  if (from === to && touched) return true;
+  return eraseLesson(from, to, true) || page().items.length !== original.length;
 }
 
 function drawGesture() {
@@ -1627,8 +1697,8 @@ function lessonLayer(p) {
   const style = svg('style', {});
   style.textContent = css;
   root.append(style);
-  const lesson = $('lesson').cloneNode(true);
-  lesson.removeAttribute('style');
+  const lesson = svg('g', { 'pointer-events': 'none' });
+  renderLesson(p, lesson);
   root.append(lesson);
   const previous = $('figure-notes').cloneNode(true);
   renderNotes(hasNotes(p));
