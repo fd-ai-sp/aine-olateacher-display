@@ -90,7 +90,7 @@ environment provided by MSYS2, so it is not portable.
 
 ## Windows classroom development
 
-Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. Open **菜单** near the lower right for the classroom connection, personal cloud drive, component catalog, and board files. Drag the indicator to adjust its height or dock it at the other edge. The toolbox remembers its placement and the **43 寸** or **56 寸** touch target setting. Find the paper controls under **更多 → 底板设置** and use **框选转几何图** to fit selected ink or a bitmap region.
+Build the GTK editor with the Windows GNU toolchain and UCRT64 libraries. **更多** groups classroom resources, board files, display options and whiteboard tools. The **触屏与视图** section remembers the **43 寸** or **56 寸** touch target setting. Use **更多 → 底板设置** for paper controls and **框选转几何图** to fit selected ink or a bitmap region. The plus button adds one blank page while the camera stays on the current page.
 
 Windows starts the board save and open dialogs in `%USERPROFILE%\.olabn`. Automatic drafts go into its `drafts` subdirectory. On startup the editor can recover earlier drafts from the previous cache and reopen 「随堂板书」 from the new directory or the earlier `OlaTeacherDisplay` data directory. The editor opens both `.olabn` and `.rnote` boards.
 

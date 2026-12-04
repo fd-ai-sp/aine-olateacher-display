@@ -35,7 +35,7 @@
   background-color: #edf3ec;
 }
 .ola-dock button:focus-visible, .ola-drawer button:focus-visible,
-button.ola-toolbox-handle:focus-visible, .ola-toolbox-panel button:focus-visible {
+.ola-mini-pop button:focus-visible {
   outline: 2px solid #d19326;
   outline-offset: -2px;
 }
@@ -47,69 +47,33 @@ button.ola-toolbox-handle:focus-visible, .ola-toolbox-panel button:focus-visible
   font-size: 12px;
   font-weight: 700;
 }
-button.ola-toolbox-handle {
-  min-width: 62px;
-  min-height: 74px;
-  padding: 0;
-  border: 1px solid #126650;
-  border-radius: 16px;
-  background: @ola-teal;
-  color: white;
-  font-size: 14px;
-  font-weight: 750;
-  box-shadow: 0 5px 15px rgba(9, 46, 34, 0.22);
-}
-button.ola-toolbox-handle:hover, button.ola-toolbox-handle:active { background: #0c5644; }
-.ola-large-screen button.ola-toolbox-handle { min-width: 70px; min-height: 86px; }
-.ola-toolbox-panel {
-  background: @ola-chrome;
-  border: 1px solid #c5d4c8;
-  border-radius: 20px;
-  box-shadow: 0 9px 26px rgba(45, 72, 53, 0.15);
-}
-.ola-toolbox-card { padding: 13px; }
-.ola-toolbox-title { font-size: 18px; font-weight: 750; }
-.ola-toolbox-section {
-  padding-top: 8px;
-  border-top: 1px solid #e1e8dd;
+.ola-more-section {
+  margin: 4px 5px 0;
   color: @ola-muted;
   font-size: 13px;
   font-weight: 650;
 }
-.ola-toolbox-panel button {
-  color: @ola-ink;
-  background: @ola-chrome;
+.ola-mini-pop .ola-more-action {
+  min-width: 100px;
+  min-height: 46px;
+  padding: 0 10px;
   border: 1px solid @ola-line;
   border-radius: 10px;
-  box-shadow: none;
   font-size: 15px;
   font-weight: 650;
 }
-.ola-toolbox-panel button:hover { background: #eaf3ea; }
-.ola-toolbox-panel button.ola-toolbox-close {
-  min-width: 42px;
-  min-height: 42px;
-  padding: 0;
-  border-color: transparent;
+.ola-large-screen .ola-mini-pop .ola-more-action { min-height: 54px; }
+.ola-mini-pop .ola-more-action.chosen {
+  color: #145e49;
+  background: @ola-soft;
+  border-color: #a9cdb7;
 }
-.ola-toolbox-shortcuts button { min-height: 54px; padding: 0 9px; background: #f5f8f2; }
-.ola-toolbox-files button, .ola-toolbox-sizes button { min-height: 46px; padding: 0 5px; }
-.ola-toolbox-panel button.ola-primary {
+.ola-mini-pop .ola-more-action.ola-primary {
   color: white;
   background: @ola-teal;
   border-color: @ola-teal;
 }
-.ola-toolbox-panel button.ola-primary:hover { background: #0c5644; }
-.ola-toolbox-shortcuts button.selected, .ola-toolbox-sizes button:checked {
-  color: #145e49;
-  background: #e3f2e9;
-  border-color: #a9cdb7;
-}
-.ola-toolbox-status { font-size: 12px; font-weight: 400; color: @ola-muted; }
-.ola-network.connected .ola-toolbox-status { color: @ola-teal; }
-.ola-large-screen .ola-toolbox-panel button { font-size: 16px; }
-.ola-large-screen .ola-toolbox-shortcuts button { min-height: 62px; }
-.ola-large-screen .ola-toolbox-files button, .ola-large-screen .ola-toolbox-sizes button { min-height: 54px; }
+.ola-mini-pop .ola-more-action.ola-primary:hover { background: #0c5644; }
 
 .ola-dock, .ola-board-control, .ola-candidates {
   background: @ola-chrome;

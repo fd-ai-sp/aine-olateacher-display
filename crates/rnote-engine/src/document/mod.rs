@@ -34,9 +34,12 @@ pub struct Document {
     pub width: f64,
     #[serde(rename = "height", with = "rnote_compose::serialize::f64_dp3")]
     pub height: f64,
-    /// Explicit whiteboard pages are independent of the infinite canvas's rendering bounds.
+    /// Evenly spaced pages saved by earlier versions of the infinite whiteboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) classroom_page_count: Option<i32>,
+    /// Absolute starts of newly added pages, ordered after the earlier pages.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) classroom_page_starts: Vec<f64>,
 }
 
 impl Default for Document {
@@ -48,6 +51,7 @@ impl Default for Document {
             width: Format::default().width(),
             height: Format::default().height(),
             classroom_page_count: None,
+            classroom_page_starts: Vec::new(),
         }
     }
 }

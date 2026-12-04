@@ -1,6 +1,5 @@
 use super::{
     classroom,
-    classroom_toolbox::Toolbox,
     classroom_tools::{DockMenus, Page},
 };
 use crate::{RnAppWindow, RnCanvas};
@@ -143,7 +142,6 @@ pub(super) struct Chrome {
     drawer: gtk::Box,
     open_drawer: Cell<Option<Drawer>>,
     previous_view: RefCell<Option<BoardView>>,
-    toolbox: Rc<Toolbox>,
     candidates: gtk::Box,
     placement: PlacementGhost,
     selection_cursor: Option<gdk::Cursor>,
@@ -166,7 +164,7 @@ pub(super) fn icon(name: &str, size: i32) -> gtk::Image {
 
 /// The classroom icons are line drawings. Load the SVGs directly so the GTK
 /// symbolic icon loader does not fill the open paths used by the design.
-pub(super) fn set_icon(image: &gtk::Image, name: &str, size: i32, color: &str) {
+fn set_icon(image: &gtk::Image, name: &str, size: i32, color: &str) {
     let resource =
         format!("/com/github/flxzt/rnote/icons/scalable/actions/ola-{name}-symbolic.svg");
     let result = (|| -> anyhow::Result<_> {
@@ -205,7 +203,7 @@ fn memory_texture(pixbuf: &gdk_pixbuf::Pixbuf) -> gdk::MemoryTexture {
     )
 }
 
-pub(super) fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
+fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_child(Some(&icon(name, size)));
     button.set_tooltip_text(Some(label));
@@ -264,18 +262,10 @@ fn selection_cursor() -> Option<gdk::Cursor> {
     )
 }
 
-pub(super) fn label(text: &str, css_class: &str) -> gtk::Label {
+fn label(text: &str, css_class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class(css_class);
     label
-}
-
-pub(super) fn labeled_icon(name: &str, title: &str) -> gtk::Box {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    content.set_halign(gtk::Align::Center);
-    content.append(&icon(name, 23));
-    content.append(&gtk::Label::new(Some(title)));
-    content
 }
 
 fn place(
@@ -361,7 +351,6 @@ impl Chrome {
         drawer.set_visible(false);
         place(&overlay, &drawer, gtk::Align::End, gtk::Align::Fill);
         place(&overlay, &candidates, gtk::Align::Center, gtk::Align::End);
-        let toolbox = Toolbox::mount(window, &dock, &navigation);
         menus.mount(&overlay);
 
         let compact =
@@ -389,7 +378,6 @@ impl Chrome {
             drawer,
             open_drawer: Cell::new(None),
             previous_view: RefCell::new(None),
-            toolbox,
             candidates,
             placement,
             selection_cursor: selection_cursor(),
@@ -420,11 +408,11 @@ impl Chrome {
     }
 
     pub(super) fn update_drive_badge(&self, count: usize) {
-        self.toolbox.set_drive_count(count);
+        self.menus.set_drive_count(count);
     }
 
     pub(super) fn set_connected(&self, connected: bool) {
-        self.toolbox.set_connected(connected);
+        self.menus.set_connected(connected);
     }
 
     /// A drawer owns one view. Removing the view also cancels its UI event loop.
@@ -434,7 +422,6 @@ impl Chrome {
         self.drawer.set_width_request(width);
         self.drawer.append(body);
         self.drawer.set_visible(true);
-        self.toolbox.set_drawer(kind, width + 14);
         if window.width() >= 980 {
             let margin = width + 24;
             self.canvas_container.set_margin_end(margin);
@@ -445,10 +432,9 @@ impl Chrome {
     }
 
     pub(super) fn close(&self) {
-        if let Some(kind) = self.open_drawer.take() {
+        if self.open_drawer.take().is_some() {
             clear(&self.drawer);
             self.drawer.set_visible(false);
-            self.toolbox.set_drawer(kind, 0);
             self.canvas_container.set_margin_end(0);
             if let Some(previous) = self.previous_view.take()
                 && let Some(canvas) = previous.canvas.upgrade()
@@ -495,6 +481,10 @@ impl Chrome {
         } else {
             false
         }
+    }
+
+    pub(super) fn active_drawer(&self) -> Option<Drawer> {
+        self.open_drawer.get()
     }
 
     pub(super) fn candidates(&self) -> &gtk::Box {

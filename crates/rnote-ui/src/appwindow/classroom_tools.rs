@@ -1,7 +1,11 @@
-use super::classroom_chrome::icon;
+use super::{
+    classroom,
+    classroom_chrome::{Drawer, icon},
+    classroom_cloud, classroom_login,
+};
 use crate::RnAppWindow;
 use adw::prelude::*;
-use gtk4::{self as gtk, gdk, glib};
+use gtk4::{self as gtk, gdk, gio, glib};
 use p2d::math::Vector2;
 use rnote_compose::{
     Color, Style,
@@ -34,6 +38,8 @@ pub(super) enum Page {
     Color,
     Eraser,
     More,
+    BoardFiles,
+    Display,
     Paper,
     Text,
     Emoji,
@@ -49,6 +55,8 @@ const INKS: &[(&str, &str)] = &[
     ("金黄", "#d99a12"),
 ];
 
+const SIZE_KEY: &str = "classroom-large-controls";
+
 #[derive(Debug)]
 pub(super) struct DockMenus {
     window: glib::WeakRef<RnAppWindow>,
@@ -59,10 +67,30 @@ pub(super) struct DockMenus {
     tip: gtk::DrawingArea,
     tip_x: Cell<f64>,
     page: Cell<Option<Page>>,
+    connected: Cell<bool>,
+    drive_count: Cell<usize>,
 }
 
 impl DockMenus {
     pub(super) fn new(window: &RnAppWindow) -> Rc<Self> {
+        if window
+            .app()
+            .app_settings()
+            .is_some_and(|settings| settings.boolean(SIZE_KEY))
+        {
+            window
+                .overlays()
+                .toolbar_overlay()
+                .add_css_class("ola-large-screen");
+        }
+        let cloud_save = gio::SimpleAction::new("ola-save-to-cloud", None);
+        cloud_save.connect_activate(glib::clone!(
+            #[weak]
+            window,
+            move |_, _| classroom_cloud::show_board_save(&window)
+        ));
+        window.add_action(&cloud_save);
+
         let popup = column(0);
         popup.set_widget_name("ola-tool-popup");
         popup.set_limit_events(true);
@@ -93,6 +121,8 @@ impl DockMenus {
             tip,
             tip_x: Cell::new(0.),
             page: Cell::new(None),
+            connected: Cell::new(false),
+            drive_count: Cell::new(0),
         });
         // Dismiss the popup while letting the same press reach the next tool or the canvas.
         let dismiss = gtk::GestureClick::new();
@@ -138,6 +168,17 @@ impl DockMenus {
             target.add_controller(escape);
         }
         menus
+    }
+
+    pub(super) fn set_connected(&self, connected: bool) {
+        self.connected.set(connected);
+        if !connected {
+            self.set_drive_count(0);
+        }
+    }
+
+    pub(super) fn set_drive_count(&self, count: usize) {
+        self.drive_count.set(count);
     }
 
     /// Anchor the menu in the board's GTK overlay so its options share the
@@ -245,7 +286,9 @@ impl DockMenus {
             Page::BrushSettings => self.brush_settings(&window),
             Page::Color => self.color_menu(&window),
             Page::Eraser => self.eraser_menu(&window),
-            Page::More => self.more(),
+            Page::More => self.more(&window),
+            Page::BoardFiles => self.board_files(&window),
+            Page::Display => self.display_options(&window),
             Page::Paper => self.paper_settings(&window),
             Page::Text => self.text_menu(&window),
             Page::Emoji => self.emoji(),
@@ -700,7 +743,8 @@ impl DockMenus {
         self.body.append(&palette);
     }
 
-    fn more(self: &Rc<Self>) {
+    fn more(self: &Rc<Self>, window: &RnAppWindow) {
+        self.section("白板工具");
         self.body.append(&grid(
             3,
             [
@@ -722,6 +766,147 @@ impl DockMenus {
                 })
             }),
         ));
+
+        self.section("课堂资源");
+        let active_drawer = classroom::chrome(window).and_then(|chrome| chrome.active_drawer());
+        let connected = self.connected.get();
+        let connection = self.tile("课堂连接", "ola:monitor", connected, |menus, window| {
+            menus.close(true);
+            classroom_login::show_connection(window);
+        });
+        connection.set_tooltip_text(Some(if connected {
+            "课堂连接（已连接）"
+        } else {
+            "课堂连接（未连接）"
+        }));
+        let drive = self.tile(
+            "资料库",
+            "ola:folder",
+            active_drawer == Some(Drawer::Drive),
+            |menus, window| {
+                menus.close(true);
+                if !classroom::chrome(window).is_some_and(|chrome| chrome.close_kind(Drawer::Drive))
+                {
+                    classroom_cloud::show_drive(window);
+                }
+            },
+        );
+        let count = self.drive_count.get();
+        if count > 0
+            && let Some(content) = drive.child().and_downcast::<gtk::Box>()
+        {
+            let badge = gtk::Label::new(Some(&count.to_string()));
+            badge.add_css_class("ola-library-count");
+            badge.set_halign(gtk::Align::Center);
+            content.append(&badge);
+        }
+        let catalog = self.tile(
+            "组件库",
+            "ola:components",
+            active_drawer == Some(Drawer::Catalog),
+            |menus, window| {
+                menus.close(true);
+                classroom::show_catalog(window);
+            },
+        );
+        self.body.append(&grid(3, [connection, drive, catalog]));
+
+        self.section("文件与显示");
+        self.body.append(&grid(
+            2,
+            [
+                self.tile("板书文件", "ola:folder", false, |menus, _| {
+                    menus.show(Page::BoardFiles)
+                }),
+                self.tile("触屏与视图", "ola:monitor", false, |menus, _| {
+                    menus.show(Page::Display)
+                }),
+            ],
+        ));
+    }
+
+    fn section(&self, title: &str) {
+        let label = gtk::Label::new(Some(title));
+        label.add_css_class("ola-more-section");
+        label.set_xalign(0.);
+        self.body.append(&label);
+    }
+
+    fn board_files(self: &Rc<Self>, window: &RnAppWindow) {
+        self.body.append(&self.link("板书文件", Page::More, true));
+        if let Some(canvas) = window.active_tab_canvas() {
+            let name = canvas.doc_title_display();
+            let name = match name.as_str() {
+                "New Document" | "新建文档" => "随堂板书",
+                name => name,
+            };
+            let title = gtk::Label::new(Some(name));
+            title.set_xalign(0.);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            title.set_max_width_chars(24);
+            title.add_css_class("ola-popup-caption");
+            self.body.append(&title);
+        }
+        self.body.append(&grid(
+            2,
+            [
+                ("保存板书", "win.save-doc"),
+                ("另存到云盘", "win.ola-save-to-cloud"),
+                ("新建板书", "win.new-doc"),
+                ("打开板书…", "win.open-doc"),
+                ("另存为…", "win.save-doc-as"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (title, action))| {
+                let button = self.option(title, "ola-more-action", false, move |menus, window| {
+                    menus.run_window_action(window, action);
+                });
+                if index == 0 {
+                    button.add_css_class("ola-primary");
+                }
+                button
+            }),
+        ));
+    }
+
+    fn display_options(self: &Rc<Self>, window: &RnAppWindow) {
+        self.body.append(&self.link("触屏与视图", Page::More, true));
+        let large = window
+            .overlays()
+            .toolbar_overlay()
+            .has_css_class("ola-large-screen");
+        self.body.append(&grid(2, [("43 寸", false), ("56 寸", true)].into_iter()
+            .map(|(title, size)| {
+                self.option(title, "ola-more-action", size == large, move |menus, window| {
+                    let overlay = window.overlays().toolbar_overlay();
+                    if size {
+                        overlay.add_css_class("ola-large-screen");
+                    } else {
+                        overlay.remove_css_class("ola-large-screen");
+                    }
+                    if let Some(settings) = window.app().app_settings()
+                        && let Err(error) = settings.set_boolean(SIZE_KEY, size)
+                    {
+                        tracing::warn!(%error, "Unable to remember whiteboard control size");
+                    }
+                    tracing::info!(inches = if size { 56 } else { 43 }, "Whiteboard control size changed");
+                    menus.show(Page::Display);
+                })
+            })));
+        self.body.append(&self.option(
+            "按宽度适应",
+            "ola-more-action",
+            false,
+            |menus, window| {
+                menus.run_window_action(window, "win.zoom-fit-width");
+            },
+        ));
+    }
+
+    fn run_window_action(&self, window: &RnAppWindow, action: &str) {
+        self.close(true);
+        let _ = gtk::prelude::WidgetExt::activate_action(window, action, None);
     }
 
     fn paper_settings(self: &Rc<Self>, window: &RnAppWindow) {

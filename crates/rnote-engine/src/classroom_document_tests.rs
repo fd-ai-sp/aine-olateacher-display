@@ -1,4 +1,34 @@
 use super::*;
+
+#[test]
+fn appending_a_page_preserves_old_evenly_spaced_pages_and_the_current_view() {
+    let mut engine = Engine::default();
+    let _ = engine.set_doc_layout(Layout::Infinite);
+    engine.document.classroom_page_count = Some(3);
+    let height = engine.document.config.format.height();
+
+    let _ = go_to_page(&mut engine, 2);
+    assert_eq!(page_counts(&engine), (2, 3));
+    assert_eq!(engine.camera.viewport().mins.y, 2. * height);
+
+    let target = Vector2::new(0., height * 7.);
+    for _ in 0..4 {
+        let _ = engine.camera_set_offset_expand(target);
+    }
+    let viewport = engine.camera.viewport();
+    assert_eq!(page_counts(&engine), (2, 3));
+    let flags = add_page(&mut engine);
+    assert!(flags.store_modified);
+    assert_eq!(page_counts(&engine), (2, 4));
+    assert_eq!(engine.camera.viewport(), viewport);
+
+    let _ = go_to_page(&mut engine, 3);
+    assert_eq!(page_counts(&engine), (3, 4));
+    assert!(engine.camera.viewport().mins.y >= viewport.maxs.y);
+    let _ = go_to_page(&mut engine, 1);
+    assert_eq!(page_counts(&engine), (1, 4));
+    assert_eq!(engine.camera.viewport().mins.y, height);
+}
 use crate::{engine::EngineSnapshot, strokes::Stroke};
 
 #[test]

@@ -11,8 +11,6 @@ mod classroom_exit;
 #[cfg(windows)]
 mod classroom_login;
 #[cfg(windows)]
-mod classroom_toolbox;
-#[cfg(windows)]
 mod classroom_tools;
 
 #[cfg(windows)]

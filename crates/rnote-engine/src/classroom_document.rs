@@ -272,43 +272,85 @@ pub fn classroom_paper() -> Background {
     }
 }
 
-fn page_layout(doc: &Document) -> (f64, f64, i32) {
-    let height = doc.config.format.height().max(1.);
-    if doc.config.layout == Layout::Infinite {
-        // Camera and content padding change the document bounds as the user pans.
-        // Anchor the pages to the drawing origin so panning cannot renumber them.
-        (0., height, doc.classroom_page_count.unwrap_or(1).max(1))
-    } else {
-        (doc.y, height, (doc.height / height).ceil().max(1.) as i32)
+struct PageLayout<'a> {
+    origin: f64,
+    height: f64,
+    regular: i32,
+    appended: &'a [f64],
+}
+
+impl<'a> PageLayout<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let height = doc.config.format.height().max(1.);
+        if doc.config.layout == Layout::Infinite {
+            Self {
+                origin: 0.,
+                height,
+                regular: doc.classroom_page_count.unwrap_or(1).max(1),
+                appended: &doc.classroom_page_starts,
+            }
+        } else {
+            Self {
+                origin: doc.y,
+                height,
+                regular: (doc.height / height).ceil().max(1.) as i32,
+                appended: &[],
+            }
+        }
+    }
+
+    fn count(&self) -> i32 {
+        self.regular + self.appended.len() as i32
+    }
+
+    fn start(&self, page: i32) -> f64 {
+        if page < self.regular {
+            self.origin + f64::from(page) * self.height
+        } else {
+            self.appended[(page - self.regular) as usize]
+        }
+    }
+
+    fn page_at(&self, viewport_top: f64) -> i32 {
+        let y = viewport_top + self.height * 0.2;
+        let appended = self.appended.partition_point(|&start| start <= y);
+        if appended > 0 {
+            self.regular + appended as i32 - 1
+        } else {
+            (((y - self.origin) / self.height).floor() as i32).clamp(0, self.regular - 1)
+        }
     }
 }
 
 /// Return the visible page index and the total shown in the classroom toolbar.
 pub fn page_counts(engine: &Engine) -> (i32, i32) {
-    let (origin, height, total) = page_layout(&engine.document);
-    let current =
-        ((engine.camera.viewport().mins.y - origin + height * 0.2) / height).floor() as i32;
-    (current.clamp(0, total - 1), total)
+    let pages = PageLayout::new(&engine.document);
+    (
+        pages.page_at(engine.camera.viewport().mins.y),
+        pages.count(),
+    )
 }
 
-/// Append a blank page after the existing pages and any ink beyond them.
+/// Append one blank page without moving the camera.
 pub fn add_page(engine: &mut Engine) -> WidgetFlags {
-    let (_, height, total) = page_layout(&engine.document);
-    let (index, mut flags) = match engine.document.config.layout {
+    let mut flags = match engine.document.config.layout {
         Layout::Infinite => {
+            let pages = PageLayout::new(&engine.document);
             let content_bottom = engine
                 .store
                 .bounds_for_strokes(&engine.store.stroke_keys_as_rendered())
-                .map_or(0., |bounds| bounds.maxs.y);
-            let content_pages = (content_bottom / height).ceil() as i32;
-            let index = total.max(content_pages);
-            engine.document.classroom_page_count = Some(index.saturating_add(1));
-            (index, WidgetFlags::default())
+                .map_or(0., |bounds| bounds.maxs.y + 8.);
+            // Keep free-form ink and the current viewport on their existing page.
+            // Record just the new start rather than counting the distance as more pages.
+            let start = (pages.start(pages.count() - 1) + pages.height)
+                .max(content_bottom)
+                .max(engine.camera.viewport().maxs.y + pages.height * 0.2);
+            engine.document.classroom_page_starts.push(start);
+            WidgetFlags::default()
         }
-        Layout::FixedSize => (total, engine.doc_add_page_fixed_size()),
+        Layout::FixedSize => engine.doc_add_page_fixed_size(),
         _ => return WidgetFlags::default(),
     };
-    flags |= go_to_page(engine, index);
     flags.store_modified = true;
     flags
 }
@@ -316,10 +358,10 @@ pub fn add_page(engine: &mut Engine) -> WidgetFlags {
 /// Scroll to the page without changing the zoom or constraining a free-form board.
 pub fn go_to_page(engine: &mut Engine, page: i32) -> WidgetFlags {
     let doc = &mut engine.document;
-    let (origin, height, count) = page_layout(doc);
+    let pages = PageLayout::new(doc);
+    let page_top = pages.start(page.clamp(0, pages.count() - 1));
     let infinite = doc.config.layout == Layout::Infinite;
     let zoom = engine.camera.total_zoom();
-    let page_top = origin + f64::from(page.clamp(0, count - 1)) * height;
     let offset = page_top * zoom - if infinite { 0. } else { 8. };
     let mut flags = WidgetFlags::default();
     if infinite {
@@ -341,16 +383,20 @@ pub fn go_to_page(engine: &mut Engine, page: i32) -> WidgetFlags {
 pub fn clear_page_content(engine: &mut Engine, page: i32) -> WidgetFlags {
     let doc = &engine.document;
     let infinite = doc.config.layout == Layout::Infinite;
-    let (origin, height, count) = page_layout(doc);
+    let pages = PageLayout::new(doc);
+    let count = pages.count();
+    let page = page.clamp(0, count - 1);
     let keys = if infinite && count == 1 {
         engine.store.stroke_keys_as_rendered()
     } else {
-        let start = origin + f64::from(page) * height;
+        let start = pages.start(page);
         let top = if infinite && page == 0 { doc.y } else { start };
-        let bottom = if infinite && page == count - 1 {
-            (doc.y + doc.height).max(start + height)
+        let bottom = if page + 1 < count {
+            pages.start(page + 1)
+        } else if infinite {
+            (doc.y + doc.height).max(start + pages.height)
         } else {
-            start + height
+            start + pages.height
         };
         let bounds = Aabb::new(
             Vector2::new(doc.x, top),

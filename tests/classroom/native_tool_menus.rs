@@ -146,8 +146,8 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     window.present();
     iterate();
 
-    if std::env::var_os("OLA_TEST_NATIVE_TOOLBOX").is_some() {
-        exercise_toolbox(&window);
+    if std::env::var_os("OLA_TEST_NATIVE_MORE").is_some() {
+        exercise_grouped_more(&window);
         return;
     }
     if std::env::var_os("OLA_TEST_NATIVE_CLEAR_PAGE").is_some() {
@@ -565,138 +565,75 @@ fn exercise_rotation_at_paper_edge(window: &RnAppWindow) {
     canvas.set_unsaved_changes(false);
 }
 
-fn toolbox_panel(window: &RnAppWindow) -> gtk::Widget {
-    widgets(window)
-        .into_iter()
-        .find(|widget| widget.widget_name() == "ola-toolbox-panel")
-        .expect("the toolbar actions belong in a single native toolbox")
-}
-
-fn open_toolbox(window: &RnAppWindow) -> gtk::Widget {
-    let panel = toolbox_panel(window);
-    if !panel.is_visible() {
-        named(window, "ola-toolbox-handle").emit_clicked();
-    }
-    wait_for(|| panel.is_mapped().then_some(panel.clone()))
+fn open_more(window: &RnAppWindow) -> gtk::Box {
+    let more = named(window, "ola-more-trigger");
+    more.emit_clicked();
+    iterate();
+    popover(&more)
 }
 
 fn exercise_document_menu(window: &RnAppWindow) {
-    let menu = open_toolbox(window);
+    let menu = open_more(window);
+    press(&menu, "板书文件");
+    for required in ["新建板书", "打开板书…", "保存板书", "另存为…", "另存到云盘"]
+    {
+        assert!(
+            find_button(&menu, required).is_some(),
+            "missing document action {required}"
+        );
+    }
+    assert!(
+        find_button(&menu, "按宽度适应").is_none(),
+        "view actions have their own group"
+    );
+    capture_preview(window, "native-classroom-document-menu.png");
+    named(window, "ola-more-trigger").emit_clicked();
+    iterate();
+}
+
+fn exercise_grouped_more(window: &RnAppWindow) {
+    assert!(
+        widgets(window)
+            .into_iter()
+            .all(|widget| widget.widget_name() != "ola-toolbox-handle"),
+        "there must be no separate side menu"
+    );
+    let menu = open_more(window);
     let labels: Vec<_> = widgets(&menu)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
         .map(|label| label.label())
         .collect();
-    for required in [
-        "新建板书",
-        "打开板书…",
-        "保存板书",
-        "另存为…",
-        "另存到云盘",
-        "按宽度适应",
-    ] {
+    for section in ["白板工具", "课堂资源", "文件与显示"] {
         assert!(
-            labels.iter().any(|label| label == required),
-            "missing document action {required}"
+            labels.iter().any(|label| label == section),
+            "missing group {section}"
         );
     }
-    for removed in [
-        "关闭当前板书",
-        "底板设置…",
-        "返回首页",
-        "最小化窗口",
-        "关闭窗口",
-    ] {
-        assert!(
-            !labels.iter().any(|label| label == removed),
-            "obsolete document action {removed}"
-        );
-    }
-    capture_preview(window, "native-classroom-document-menu.png");
-    press(&menu, "收起工具箱");
-}
-
-fn exercise_toolbox(window: &RnAppWindow) {
-    let overlay = window.overlays().toolbar_overlay();
-    let handle = named(window, "ola-toolbox-handle");
-    let panel = toolbox_panel(window);
-    let dock = widgets(window)
-        .into_iter()
-        .find(|widget| widget.has_css_class("ola-dock"))
-        .unwrap();
-    let brush = window.overlays().penpicker().brush_toggle();
-    let handle_bounds = || handle.compute_bounds(&overlay).unwrap();
-    wait_for(|| handle.is_mapped().then_some(()));
-    assert!(!panel.is_visible(), "the toolbox starts collapsed");
-    let initial = handle_bounds();
-    assert!(initial.x() > overlay.width() as f32 * 0.75);
-    assert!(initial.y() > overlay.height() as f32 * 0.55);
-    assert!(initial.y() + initial.height() < dock.compute_bounds(&overlay).unwrap().y());
-    assert_eq!((initial.width(), initial.height()), (64., 76.));
-    assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, 56);
-    capture_preview(window, "native-classroom-toolbox-collapsed.png");
-
-    handle.emit_clicked();
-    wait_for(|| panel.is_mapped().then_some(()));
-    for title in [
+    for entry in [
+        "文字",
+        "辅助",
+        "底板设置",
         "课堂连接",
         "资料库",
         "组件库",
-        "保存板书",
-        "另存到云盘",
-        "打开板书…",
+        "板书文件",
+        "触屏与视图",
     ] {
         assert!(
-            find_button(&panel, title).is_some(),
-            "{title} belongs in the toolbox"
+            find_button(&menu, entry).is_some(),
+            "{entry} belongs in More"
         );
     }
-    assert_eq!(
-        find_button(&panel, "组件库")
-            .unwrap()
-            .measure(gtk::Orientation::Vertical, -1)
-            .0,
-        56
-    );
-    assert!(panel.compute_bounds(&overlay).unwrap().x() < initial.x());
-    capture_preview(window, "native-classroom-toolbox-43.png");
-    press(&panel, "56 寸");
-    wait_for(|| (handle_bounds().width() == 72.).then_some(()));
-    assert_eq!(handle_bounds().height(), 88.);
+    assert!(find_button(&menu, "形状").is_none());
+    capture_preview(window, "native-classroom-more-groups.png");
+    press(&menu, "触屏与视图");
+    assert!(find_button(&menu, "按宽度适应").is_some());
+    let brush = window.overlays().penpicker().brush_toggle();
+    assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, 56);
+    press(&menu, "56 寸");
     assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, 64);
-    assert_eq!(
-        find_button(&panel, "组件库")
-            .unwrap()
-            .measure(gtk::Orientation::Vertical, -1)
-            .0,
-        64
-    );
-    assert!(panel.is_visible());
-    capture_preview(window, "native-classroom-toolbox-56.png");
-
-    let drag = overlay
-        .observe_controllers()
-        .iter::<glib::Object>()
-        .flatten()
-        .find_map(|controller| controller.downcast::<gtk::GestureDrag>().ok())
-        .expect("drag offsets must be relative to the stationary board");
-    let start = handle_bounds();
-    let x = f64::from(start.x() + start.width() * 0.5);
-    let y = f64::from(start.y() + start.height() * 0.5);
-    drag.emit_by_name::<()>("drag-begin", &[&x, &y]);
-    drag.emit_by_name::<()>("drag-update", &[&-20_f64, &-140_f64]);
-    wait_for(|| (handle_bounds().y() < start.y() - 70.).then_some(()));
-    drag.emit_by_name::<()>("drag-update", &[&(-x + 30.), &-140_f64]);
-    drag.emit_by_name::<()>("drag-end", &[&(-x + 30.), &-140_f64]);
-    wait_for(|| (handle_bounds().x() < 60.).then_some(()));
-    assert!(
-        panel.is_visible(),
-        "dragging an open toolbox should keep it open"
-    );
-    assert!(panel.compute_bounds(&overlay).unwrap().x() > handle_bounds().x());
-    capture_preview(window, "native-classroom-toolbox-left.png");
-    press(&panel, "收起工具箱");
-    assert!(!panel.is_visible());
+    capture_preview(window, "native-classroom-more-display.png");
 
     let app = window.app();
     window.close();
@@ -705,16 +642,7 @@ fn exercise_toolbox(window: &RnAppWindow) {
     restored.init(true);
     restored.set_default_size(1250, 760);
     restored.present();
-    let restored_handle = named(&restored, "ola-toolbox-handle");
-    wait_for(|| restored_handle.is_mapped().then_some(()));
-    let restored_overlay = restored.overlays().toolbar_overlay();
-    assert!(
-        restored_handle
-            .compute_bounds(&restored_overlay)
-            .unwrap()
-            .x()
-            < 60.
-    );
+    iterate();
     assert_eq!(
         restored
             .overlays()
@@ -724,42 +652,7 @@ fn exercise_toolbox(window: &RnAppWindow) {
             .0,
         64
     );
-    assert!(
-        widgets(&restored)
-            .into_iter()
-            .any(|widget| { widget.widget_name() == "ola-toolbox-panel" && !widget.is_visible() })
-    );
     restored.close();
-    iterate();
-
-    let compact = RnAppWindow::new(app.upcast_ref());
-    compact.init(true);
-    compact.set_default_size(720, 640);
-    compact.present();
-    let overlay = compact.overlays().toolbar_overlay();
-    let restored_handle = named(&compact, "ola-toolbox-handle");
-    wait_for(|| {
-        let dock = widgets(&compact)
-            .into_iter()
-            .find(|widget| widget.has_css_class("ola-dock"))?;
-        (dock.has_css_class("compact") && restored_handle.is_mapped()).then_some(())
-    });
-    assert_eq!(
-        compact
-            .overlays()
-            .penpicker()
-            .brush_toggle()
-            .measure(gtk::Orientation::Horizontal, -1)
-            .0,
-        44
-    );
-    let panel = open_toolbox(&compact);
-    let bounds = panel.compute_bounds(&overlay).unwrap();
-    assert!(bounds.x() >= 0. && bounds.y() >= 0.);
-    assert!(bounds.x() + bounds.width() <= overlay.width() as f32);
-    assert!(bounds.y() + bounds.height() <= overlay.height() as f32);
-    capture_preview(&compact, "native-classroom-toolbox-compact.png");
-    compact.close();
     iterate();
 }
 
@@ -790,19 +683,35 @@ fn exercise_page_controls(window: &RnAppWindow) {
         canvas.emit_handle_widget_flags(flags);
         iterate();
     };
-    insert("第一页", 100.);
+    let height = canvas.engine_ref().document.config.format.height();
+    let ink_y = height * 2.6;
+    insert("第一页下方的板书", ink_y);
+    let first_view = canvas.engine_ref().camera.offset();
     canvas.set_unsaved_changes(false);
     press(window, "添加一页");
-    assert_eq!(number.label(), "2 / 2");
+    assert_eq!(
+        number.label(),
+        "1 / 2",
+        "the plus button must add exactly one page and stay on the current page"
+    );
+    assert_eq!(canvas.engine_ref().camera.offset(), first_view);
     assert!(
         canvas.unsaved_changes(),
         "adding a blank page requires saving"
     );
     assert_eq!(canvas.engine_ref().document.config.layout, Layout::Infinite);
-    let second_page = canvas.engine_ref().document.config.format.height();
+    press(window, "下一页");
+    assert_eq!(number.label(), "2 / 2");
+    let second_page = canvas.engine_ref().camera.viewport().mins.y;
+    assert!(
+        second_page > ink_y,
+        "the appended page must open on blank paper"
+    );
     insert("第二页", second_page + 100.);
+    let second_view = canvas.engine_ref().camera.offset();
     press(window, "添加一页");
-    assert_eq!(number.label(), "3 / 3");
+    assert_eq!(number.label(), "2 / 3");
+    assert_eq!(canvas.engine_ref().camera.offset(), second_view);
     capture_preview(window, "native-classroom-pages.png");
 
     let context = glib::MainContext::default();
@@ -816,16 +725,14 @@ fn exercise_page_controls(window: &RnAppWindow) {
     iterate();
     assert_eq!(
         number.label(),
-        "3 / 3",
-        "the blank last page survives saving"
+        "2 / 3",
+        "the blank last page survives saving without changing the current page"
     );
     assert_eq!(
         canvas.engine_ref().take_snapshot().stroke_components.len(),
         2
     );
 
-    press(window, "上一页");
-    assert_eq!(number.label(), "2 / 3");
     press(window, "上一页");
     assert_eq!(number.label(), "1 / 3");
     assert!(!previous.is_sensitive() && next.is_sensitive());
@@ -1271,7 +1178,7 @@ fn exercise_single_board(window: &RnAppWindow) {
 
 fn exercise_password_login(window: &RnAppWindow) {
     let dialog = || AdwApplicationWindowExt::visible_dialog(window);
-    press(&open_toolbox(window), "课堂连接");
+    press(&open_more(window), "课堂连接");
     let qr_dialog = wait_for(|| {
         let current = dialog()?;
         widgets(&current)
@@ -1358,7 +1265,7 @@ fn exercise_cloud_board(window: &RnAppWindow) {
 
     let scale = gtk::prelude::NativeExt::surface(window).unwrap().scale();
     if visible_dialog().is_none() {
-        press(&open_toolbox(window), "课堂连接");
+        press(&open_more(window), "课堂连接");
         wait_for(|| {
             widgets(&visible_dialog()?)
                 .into_iter()
@@ -1413,7 +1320,9 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     assert_ne!(std::fs::read(&path).unwrap(), original);
 
     window.overlays().toast_overlay().dismiss_all();
-    press(&open_toolbox(window), "另存到云盘");
+    let menu = open_more(window);
+    press(&menu, "板书文件");
+    press(&menu, "另存到云盘");
     let save = wait_for(|| visible_dialog().filter(|dialog| dialog.title() == "另存到云盘"));
     let name = widgets(&save)
         .into_iter()
@@ -1441,7 +1350,7 @@ fn exercise_cloud_board(window: &RnAppWindow) {
     assert_eq!(window.active_tab_canvas().unwrap(), imported);
     assert!(imported.output_file().is_none());
 
-    press(&open_toolbox(window), "资料库");
+    press(&open_more(window), "资料库");
     press(&drive_row("我的白板"), "进入");
     press(&drive_row("菜单另存测试.olabn"), "打开");
     let reopened = wait_for(|| {
@@ -1591,7 +1500,7 @@ fn exercise_component_preview(window: &RnAppWindow) {
         .into_iter()
         .find(|w| w.widget_name() == "ola-component-preview")
         .unwrap();
-    press(&open_toolbox(window), "组件库");
+    press(&open_more(window), "组件库");
     press(window, "正方形");
     let move_to = |x: f64, y: f64| {
         pointer.emit_by_name::<()>("motion", &[&x, &y]);
