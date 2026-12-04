@@ -408,5 +408,5 @@ rnote_ui_data_files = [
     rnote_ui_gresources_icons_files,
     rnote_ui_gresources_ui_files,
     rnote_css_style,
-    files('resources.gresource.xml'),
+    files('resources.gresource.xml', 'classroom/icons/ola-selection-cursor.svg'),
 ]

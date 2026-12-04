@@ -133,6 +133,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     }
 
     exercise_fullscreen(&window);
+    exercise_selection_cursor(&window);
 
     let picker = window.overlays().penpicker();
     let select = picker.selector_toggle();
@@ -405,6 +406,54 @@ fn exercise_fullscreen(window: &RnAppWindow) {
         (!window.is_fullscreen() && (surface.width(), surface.height()) == original).then_some(())
     });
     assert_eq!(button.tooltip_text().as_deref(), Some("进入全屏"));
+}
+
+fn exercise_selection_cursor(window: &RnAppWindow) {
+    let canvas = window.active_tab_canvas().unwrap();
+    window.set_pen_style(PenStyle::Brush);
+    iterate();
+    let brush_cursor = canvas.cursor().unwrap();
+    window.set_pen_style(PenStyle::Selector);
+    iterate();
+    let cursor = canvas.cursor().unwrap();
+    let image_cursor = if cursor.texture().is_some() {
+        cursor.clone()
+    } else {
+        cursor.fallback().unwrap()
+    };
+    assert_eq!(
+        (image_cursor.hotspot_x(), image_cursor.hotspot_y()),
+        (4, 4),
+        "the selection cursor should point at the hit position with its arrow tip"
+    );
+    let texture = image_cursor.texture().unwrap();
+    assert_eq!((texture.width(), texture.height()), (32, 32));
+    let doubled = super::super::classroom_chrome::selection_cursor_texture(64).unwrap();
+    assert_eq!((doubled.width(), doubled.height()), (64, 64));
+    for (texture, scale) in [(&texture, 1), (&doubled, 2)] {
+        let mut downloader = gtk::gdk::TextureDownloader::new(texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        let (pixels, stride) = downloader.download_bytes();
+        let visible_rows = pixels
+            .as_ref()
+            .chunks_exact(stride)
+            .filter(|row| {
+                row[..texture.width() as usize * 4]
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[3] > 200)
+            })
+            .count();
+        assert!(
+            visible_rows >= 22 * scale,
+            "the arrow should fill most of its texture at {scale}×"
+        );
+    }
+    canvas.enable_drawing_cursor(true);
+    assert_eq!(canvas.cursor().as_ref(), Some(&cursor));
+    canvas.enable_drawing_cursor(false);
+    window.set_pen_style(PenStyle::Brush);
+    iterate();
+    assert_eq!(canvas.cursor().as_ref(), Some(&brush_cursor));
 }
 
 fn exercise_single_board(window: &RnAppWindow) {

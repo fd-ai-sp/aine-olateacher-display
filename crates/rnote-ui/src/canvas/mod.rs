@@ -80,7 +80,7 @@ mod imp {
         pub(crate) drop_target: DropTarget,
         pub(crate) drawing_cursor_enabled: Cell<bool>,
         #[cfg(windows)]
-        pub(crate) classroom_fit_cursor: Cell<bool>,
+        pub(super) classroom_cursor: RefCell<Option<gdk::Cursor>>,
 
         pub(crate) engine: RefCell<Engine>,
         pub(crate) engine_task_handler_handle: RefCell<Option<glib::JoinHandle<()>>>,
@@ -183,7 +183,7 @@ mod imp {
                 drop_target,
                 drawing_cursor_enabled: Cell::new(false),
                 #[cfg(windows)]
-                classroom_fit_cursor: Cell::new(false),
+                classroom_cursor: RefCell::new(None),
 
                 engine: RefCell::new(engine),
                 engine_task_handler_handle: RefCell::new(None),
@@ -1027,16 +1027,18 @@ impl RnCanvas {
     }
 
     #[cfg(windows)]
-    pub(crate) fn set_classroom_fit_cursor(&self, active: bool) {
-        if self.imp().classroom_fit_cursor.replace(active) != active {
+    pub(crate) fn set_classroom_cursor(&self, cursor: Option<&gdk::Cursor>) {
+        let current = &self.imp().classroom_cursor;
+        if current.borrow().as_ref() != cursor {
+            current.replace(cursor.cloned());
             self.update_pen_cursor();
         }
     }
 
     fn update_pen_cursor(&self) {
         #[cfg(windows)]
-        if self.imp().classroom_fit_cursor.get() {
-            self.set_cursor_from_name(Some("crosshair"));
+        if let Some(cursor) = self.imp().classroom_cursor.borrow().as_ref() {
+            self.set_cursor(Some(cursor));
             return;
         }
         if self.imp().drawing_cursor_enabled.get() {

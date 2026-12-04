@@ -148,6 +148,8 @@ pub(super) struct Chrome {
     count: gtk::Label,
     candidates: gtk::Box,
     placement: PlacementGhost,
+    selection_cursor: Option<gdk::Cursor>,
+    geometry_cursor: Option<gdk::Cursor>,
     selection_style: Cell<SelectorStyle>,
     geometry_hint: RefCell<Option<adw::Toast>>,
     page_number: gtk::Label,
@@ -182,23 +184,27 @@ fn set_icon(image: &gtk::Image, name: &str, size: i32, color: &str) {
             true,
             gio::Cancellable::NONE,
         )?;
-        let format = if pixbuf.has_alpha() {
-            gdk::MemoryFormat::R8g8b8a8
-        } else {
-            gdk::MemoryFormat::R8g8b8
-        };
-        Ok(gdk::MemoryTexture::new(
-            pixbuf.width(),
-            pixbuf.height(),
-            format,
-            &pixbuf.read_pixel_bytes(),
-            pixbuf.rowstride() as usize,
-        ))
+        Ok(memory_texture(&pixbuf))
     })();
     match result {
         Ok(texture) => image.set_paintable(Some(&texture)),
         Err(error) => tracing::warn!(icon = name, %error, "Unable to load classroom icon"),
     }
+}
+
+fn memory_texture(pixbuf: &gdk_pixbuf::Pixbuf) -> gdk::MemoryTexture {
+    let format = if pixbuf.has_alpha() {
+        gdk::MemoryFormat::R8g8b8a8
+    } else {
+        gdk::MemoryFormat::R8g8b8
+    };
+    gdk::MemoryTexture::new(
+        pixbuf.width(),
+        pixbuf.height(),
+        format,
+        &pixbuf.read_pixel_bytes(),
+        pixbuf.rowstride() as usize,
+    )
 }
 
 fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
@@ -207,6 +213,57 @@ fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
     button.set_tooltip_text(Some(label));
     button.add_css_class("ola-icon-button");
     button
+}
+
+pub(super) fn selection_cursor_texture(pixels: i32) -> Result<gdk::Texture, glib::Error> {
+    let svg = glib::Bytes::from_static(include_bytes!(
+        "../../data/classroom/icons/ola-selection-cursor.svg"
+    ));
+    let stream = gio::MemoryInputStream::from_bytes(&svg);
+    let image = gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        pixels,
+        pixels,
+        true,
+        gio::Cancellable::NONE,
+    )?;
+    Ok(memory_texture(&image).upcast())
+}
+
+fn selection_cursor() -> Option<gdk::Cursor> {
+    const SIZE: i32 = 32;
+    const TIP: i32 = 4;
+    let system_arrow = gdk::Cursor::from_name("default", None);
+    let texture = match selection_cursor_texture(SIZE) {
+        Ok(texture) => texture,
+        Err(error) => {
+            tracing::warn!(%error, "Unable to load the classroom selection cursor");
+            return system_arrow;
+        }
+    };
+    let fallback = gdk::Cursor::from_texture(&texture, TIP, TIP, system_arrow.as_ref());
+    let cached = RefCell::new(texture);
+    Some(
+        gdk::Cursor::from_callback(
+            move |_, _, scale, width, height, hotspot_x, hotspot_y| {
+                *width = SIZE;
+                *height = SIZE;
+                *hotspot_x = TIP;
+                *hotspot_y = TIP;
+                let pixels = (f64::from(SIZE) * scale).round() as i32;
+                let mut texture = cached.borrow_mut();
+                // Render once at the requested device scale and retain the crisp pixels.
+                if texture.width() != pixels
+                    && let Ok(scaled) = selection_cursor_texture(pixels)
+                {
+                    *texture = scaled;
+                }
+                texture.clone()
+            },
+            Some(&fallback),
+        )
+        .unwrap_or(fallback),
+    )
 }
 
 fn label(text: &str, css_class: &str) -> gtk::Label {
@@ -343,6 +400,8 @@ impl Chrome {
             count,
             candidates,
             placement,
+            selection_cursor: selection_cursor(),
+            geometry_cursor: gdk::Cursor::from_name("crosshair", None),
             selection_style: Cell::default(),
             geometry_hint: RefCell::new(None),
             page_number,
@@ -566,7 +625,14 @@ impl Chrome {
                 }
             }
         }
-        canvas.set_classroom_fit_cursor(active);
+        let cursor = if active {
+            self.geometry_cursor.as_ref()
+        } else if selecting {
+            self.selection_cursor.as_ref()
+        } else {
+            None
+        };
+        canvas.set_classroom_cursor(cursor);
     }
 
     pub(super) fn start_placement(&self, window: &RnAppWindow, key: &'static str, name: &str) {
