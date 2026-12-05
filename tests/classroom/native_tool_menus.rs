@@ -1854,16 +1854,18 @@ fn exercise_component_preview(window: &RnAppWindow) {
         .into_iter()
         .find_map(|w| w.downcast::<gtk::SearchEntry>().ok())
         .unwrap();
-    search.set_text("箭头");
+    press(&catalog, "基础图形");
+    search.set_text("漏斗");
     wait_for(|| {
-        let arrow = find_button(&catalog, "箭头")?;
+        let funnel = find_button(&catalog, "漏斗")?;
         let line = find_button(&catalog, "直线")?;
-        (arrow.is_mapped() && !line.is_mapped()).then_some(())
+        (funnel.is_mapped() && !line.is_mapped()).then_some(())
     });
+    capture_preview(window, "native-funnel-catalog.png");
 
     // Exercise the native payload and canvas drop handler without depending on pointer timing.
-    let arrow = find_button(&catalog, "箭头").unwrap();
-    let drag = arrow
+    let funnel = find_button(&catalog, "漏斗").unwrap();
+    let drag = funnel
         .observe_controllers()
         .snapshot()
         .into_iter()
@@ -1883,6 +1885,15 @@ fn exercise_component_preview(window: &RnAppWindow) {
         canvas.engine_ref().take_snapshot().stroke_components.len(),
         stroke_count + 1
     );
+    let selected = canvas.engine_ref().extract_selection_content().unwrap();
+    let [stroke] = selected.strokes.as_slice() else {
+        panic!("the funnel should be one editable stroke");
+    };
+    assert!(matches!(
+        stroke.stroke.as_ref(),
+        rnote_engine::strokes::Stroke::ShapeStroke(shape)
+            if matches!(&shape.shape, rnote_compose::shapes::Shape::Polygon(p) if p.path.len() == 3)
+    ));
     assert!(!catalog.is_mapped());
 
     press(&open_more(window), "组件库");

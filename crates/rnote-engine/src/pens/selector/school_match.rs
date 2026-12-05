@@ -266,7 +266,7 @@ fn corner_strength(a: Point, b: Point, c: Point) -> f64 {
 
 /// Simplify slowly-curving hulls only when actual turns are concentrated at the
 /// proposed corners. This distinguishes a hand-drawn circle from a many-sided polygon.
-fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
+pub(super) fn polygon_corners(h: &[Point], scale: f64) -> Option<Vec<Point>> {
     let mut corners: Vec<usize> = (0..h.len()).collect();
     while corners.len() > 3 {
         let n = corners.len();
@@ -278,7 +278,8 @@ fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
                 (i, cross(a, b, c).abs() / distance(a, c).max(1e-9))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        if n <= 12 && cost > scale * 0.029 {
+        // Let small bows in a freehand side straighten into the adjacent corners.
+        if n <= 12 && cost > scale * 0.035 {
             break;
         }
         corners.remove(j);
@@ -287,7 +288,7 @@ fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
     if !(3..=12).contains(&n) {
         return None;
     }
-    let mut v: Vec<_> = corners.iter().map(|&i| h[i]).collect();
+    let v: Vec<_> = corners.iter().map(|&i| h[i]).collect();
     for (j, &i) in corners.iter().enumerate() {
         let (a, b, c) = (v[(j + n - 1) % n], v[j], v[(j + 1) % n]);
         let reach = (scale * 0.105).min(0.43 * distance(a, b).min(distance(b, c)));
@@ -300,6 +301,11 @@ fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
             return None;
         }
     }
+    Some(v)
+}
+
+fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
+    let mut v = polygon_corners(h, scale)?;
     let score = Scored::measure(
         school_figure("", vec![], 0),
         points,
@@ -315,6 +321,55 @@ fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
         Figure::Rectangle(v.try_into().ok()?)
     } else {
         school_figure(key, v, 0)
+    })
+}
+
+/// A funnel follows two opposite rims and both diagonals of its four-corner
+/// hull. Check the full crossed path so an angular scribble or plain X stays ink.
+fn funnel(
+    points: &[Point],
+    hull: &[Point],
+    scale: f64,
+    ink: Option<(f64, &[(Point, Point)])>,
+) -> Option<Fit> {
+    if !ink.is_none_or(|(_, ends)| loop_connected(ends, scale * 0.085)) {
+        return None;
+    }
+    let [a, b, c, d] = polygon_corners(hull, scale)?.try_into().ok()?;
+    let best = [[a, b, d, c], [b, c, a, d]]
+        .into_iter()
+        .filter_map(|v| {
+            let [first, second, third, fourth] = v;
+            let rim1 = distance(first, second);
+            let rim2 = distance(third, fourth);
+            // Unequal rims identify the funnel among other crossed outlines.
+            if rim1.min(rim2) < 0.13 * scale || rim1.min(rim2) > 0.8 * rim1.max(rim2) {
+                return None;
+            }
+            let diagonal1 = distance(second, third);
+            let diagonal2 = distance(fourth, first);
+            // A ray's arrowhead can supply four hull corners but no second long diagonal.
+            if diagonal1.min(diagonal2) < 0.30 * scale {
+                return None;
+            }
+            let perimeter = rim1 + rim2 + diagonal1 + diagonal2;
+            if ink.is_some_and(|(length, _)| length > 1.22 * perimeter) {
+                return None;
+            }
+            let model = sampled_edges(&v, true);
+            let score = Scored::measure(
+                school_figure("funnel", v.to_vec(), 0),
+                points,
+                &model,
+                scale,
+            );
+            (score.rms <= 0.052 && score.worst <= 0.105).then_some(score)
+        })
+        .min_by(|a, b| a.rms.total_cmp(&b.rms))?;
+    Some(if best.rms <= 0.034 && best.worst <= 0.08 {
+        Fit::Certain(best.figure)
+    } else {
+        Fit::Candidates(vec![best.figure])
     })
 }
 
@@ -867,6 +922,9 @@ pub(super) fn classify(
         if matches!(&simple, Fit::Certain(Figure::Oval { radii, .. }) if radii[0] == radii[1]) {
             return simple;
         }
+    }
+    if let Some(fit) = funnel(points, h, scale, ink) {
+        return fit;
     }
     // Repeatedly tracing the same outline should not turn it into a 3D object.
     if ink.is_some_and(|(length, ends)| ends.len() == 1 && length > per * 1.75) {

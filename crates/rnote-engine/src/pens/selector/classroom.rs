@@ -284,12 +284,8 @@ pub(super) fn convert(
     }
     let mut ink = vec![];
     let mut originals = vec![];
-    let mut style = Style::default();
     for key in keys {
         if let Some(Stroke::BrushStroke(brush)) = view.store.get_stroke_ref(key) {
-            if originals.is_empty() {
-                style = brush.style.clone();
-            }
             ink.push(
                 brush
                     .path
@@ -314,8 +310,21 @@ pub(super) fn convert(
             });
         bitmap.unwrap_or_default()
     } else {
-        (geometry_fit::recognize_ink(&ink), originals.clone())
+        let (fit, outline) = geometry_fit::recognize_ink_selection(&ink);
+        let inputs = originals.clone();
+        if let Some(outline) = outline {
+            originals = outline.into_iter().map(|i| inputs[i]).collect();
+        }
+        (fit, inputs)
     };
+    // A guide drawn first may have a different color or width from the outline.
+    let style = originals
+        .first()
+        .and_then(|&key| match view.store.get_stroke_ref(key) {
+            Some(Stroke::BrushStroke(brush)) => Some(brush.style.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
     match fit {
         Fit::Certain(figure) => {
             commit(figure, &originals, &style, view.store, view.camera, flags).unwrap_or_default()
@@ -674,6 +683,59 @@ mod tests {
         assert_eq!(shape.style.stroke_width(), width);
         let _ = engine.undo(Instant::now());
         assert_eq!(engine.store.stroke_keys_as_rendered().len(), 3);
+    }
+
+    #[test]
+    fn framing_a_triangle_preserves_the_drawn_dashes_and_undoes_the_outline_together() {
+        use rnote_compose::{Color, style::textured::TexturedOptions};
+
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let guide_style = Style::Textured(TexturedOptions {
+            stroke_color: Some(Color::new(0.18, 0.33, 0.62, 0.72)),
+            ..Default::default()
+        });
+        let outline_style = Style::default();
+        let mut draw = |points: &[[f64; 2]], style: &Style| {
+            let path = PenPath::try_from_elements(
+                points
+                    .iter()
+                    .map(|&p| Element::new(Vector2::from_array(p), 0.6)),
+            )
+            .unwrap();
+            engine.store.insert_stroke(
+                Stroke::BrushStroke(BrushStroke::from_penpath(path, style.clone())),
+                None,
+            )
+        };
+        // The guide can be drawn first and touch both the apex and the base.
+        let guides = [
+            draw(&[[105., 36.], [105., 42.]], &guide_style),
+            draw(&[[105., 50.], [106., 60.]], &guide_style),
+            draw(&[[105., 68.], [105., 79.]], &guide_style),
+            draw(&[[105., 87.], [105., 94.]], &guide_style),
+        ];
+        draw(&[[20., 95.], [60., 68.], [105., 34.]], &outline_style);
+        draw(&[[105., 34.], [143., 64.], [169., 96.]], &outline_style);
+        draw(&[[20., 95.], [100., 94.], [168., 95.]], &outline_style);
+        let _ = engine.record(Instant::now());
+        let before = engine.store.stroke_keys_as_rendered();
+        let keys = select_figure(&mut engine, frame());
+        let &[triangle] = keys.as_slice() else {
+            panic!("expected a direct triangle conversion: {keys:?}")
+        };
+        let Some(Stroke::ShapeStroke(shape)) = engine.store.get_stroke_ref(triangle) else {
+            panic!("expected an editable outline")
+        };
+        assert!(matches!(&shape.shape, Shape::Polygon(p) if p.path.len() == 2));
+        let rendered = engine.store.stroke_keys_as_rendered();
+        assert_eq!(rendered.len(), guides.len() + 1);
+        assert!(guides.iter().all(|key| rendered.contains(key)));
+        assert_eq!(shape.style.stroke_color(), outline_style.stroke_color());
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), before);
+        let _ = engine.redo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), rendered);
     }
 
     #[test]

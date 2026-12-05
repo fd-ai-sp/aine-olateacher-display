@@ -1,4 +1,6 @@
 //! Fit a single framed outline in document coordinates, independent of pen sample rate.
+use std::ops::Range;
+
 pub type Point = [f64; 2];
 #[path = "school_figures.rs"]
 pub mod school;
@@ -223,24 +225,30 @@ fn separate_closed_loops(first: &[Point], second: &[Point]) -> bool {
 }
 
 pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
+    recognize_ink_selection(strokes).0
+}
+
+/// When only the outer strokes form the figure, return their indices so the
+/// selector can replace those strokes while keeping the original interior ink.
+pub(crate) fn recognize_ink_selection(strokes: &[Vec<Point>]) -> (Fit, Option<Vec<usize>>) {
     if let [stroke] = strokes
         && !stroke.is_empty()
         && stroke.iter().flatten().all(|v| v.is_finite())
     {
         let (lo, hi) = limits(stroke);
         if distance(lo, hi) < 1.5 {
-            return framed_dot(lo, hi);
+            return (framed_dot(lo, hi), None);
         }
     }
     if strokes.is_empty() || strokes.len() > 96 {
-        return Fit::None;
+        return (Fit::None, None);
     }
     let mut ends = Vec::new();
     let mut length = 0.;
     for stroke in strokes {
         let n: f64 = stroke.windows(2).map(|s| distance(s[0], s[1])).sum();
         if !n.is_finite() || n < 1. {
-            return Fit::None;
+            return (Fit::None, None);
         }
         length += n;
         ends.push((stroke[0], stroke[stroke.len() - 1]));
@@ -248,13 +256,15 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
     if let [first, second] = strokes
         && separate_closed_loops(first, second)
     {
-        return Fit::None;
+        return (Fit::None, None);
     }
     // Allocate samples by distance across all sides, not by pointer event count.
     let count = if strokes.len() > 4 { 384 } else { 224 };
     let mut samples = Vec::with_capacity(count + strokes.len() * 2);
+    let mut runs = Vec::with_capacity(strokes.len());
     let step = length / count as f64;
     for stroke in strokes {
+        let start = samples.len();
         let mut offset = 0.;
         let mut next = 0.;
         for s in stroke.windows(2) {
@@ -266,6 +276,7 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
             offset += n;
         }
         samples.push(stroke[stroke.len() - 1]);
+        runs.push(start..samples.len());
     }
     // Score the original sampled ink, including off-outline marks. Only the
     // length used to distinguish a single traversal from a retrace is debounced.
@@ -279,7 +290,13 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
     {
         *end = *start;
     }
-    fit(&samples, Some((travel, &ends)))
+    let result = fit(&samples, Some((travel, &ends)));
+    if runs.len() > 1
+        && let Some((figure, perimeter)) = outline_with_inner_lines(&samples, Some(&runs), &result)
+    {
+        return (Fit::Certain(figure), Some(perimeter));
+    }
+    (result, None)
 }
 
 pub(crate) fn framed_dot(lo: Point, hi: Point) -> Fit {
@@ -293,7 +310,108 @@ pub fn fit_outline(points: &[Point]) -> Fit {
             return framed_dot(lo, hi);
         }
     }
-    fit(points, None)
+    let result = fit(points, None);
+    if let Some((figure, _)) = outline_with_inner_lines(points, None, &result) {
+        return Fit::Certain(figure);
+    }
+    result
+}
+
+/// Recover a straight-edged perimeter with pen strokes or pixels inside it.
+/// The perimeter alone must support every side. A solid with identifiable inner
+/// edges still goes through the full construction matcher.
+fn outline_with_inner_lines(
+    points: &[Point],
+    runs: Option<&[Range<usize>]>,
+    whole: &Fit,
+) -> Option<(Figure, Vec<usize>)> {
+    let solid = |f: &Figure| matches!(f, Figure::School { kind, .. } if school::get(kind).is_some_and(|t| t.solid));
+    if points.len() < 3
+        || points.iter().flatten().any(|v| !v.is_finite())
+        || match whole {
+            Fit::Certain(f) => solid(f),
+            Fit::Candidates(v) => v.iter().any(solid),
+            Fit::None => false,
+        }
+    {
+        return None;
+    }
+    let h = hull(points);
+    let (lo, hi) = limits(&h);
+    let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if scale < 4. {
+        return None;
+    }
+    let corners = school_match::polygon_corners(&h, scale)?;
+    let edges: Vec<_> = corners
+        .iter()
+        .copied()
+        .zip(corners.iter().copied().cycle().skip(1))
+        .map(|(a, b)| (a, b, distance(a, b)))
+        .collect();
+    let near_edge = |p| {
+        edges
+            .iter()
+            .any(|&(a, b, _)| distance_to_segment(p, a, b) <= 0.035 * scale)
+    };
+    let inside = |p| {
+        edges
+            .iter()
+            .all(|&(a, b, length)| cross(a, b, p) >= -0.015 * scale * length)
+    };
+    let mut outline = Vec::new();
+    let mut perimeter = Vec::new();
+    if let Some(runs) = runs {
+        let mut ends = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            let stroke = &points[run.clone()];
+            let (a, b) = (stroke[0], stroke[stroke.len() - 1]);
+            let (lo, hi) = limits(stroke);
+            // Short pen lifts at a vertex can be the first dash of a guide.
+            if distance(lo, hi) >= 0.10 * scale && stroke.iter().copied().all(near_edge) {
+                outline.extend_from_slice(stroke);
+                perimeter.push(i);
+                ends.push((a, b));
+            } else {
+                let length = distance(a, b);
+                if length < 1e-6
+                    || stroke.iter().any(|&p| {
+                        !inside(p) || distance_to_segment(p, a, b) > 0.10 * length + 0.003 * scale
+                    })
+                {
+                    return None;
+                }
+            }
+        }
+        if ends.is_empty() || ends.len() == runs.len() || !loop_connected(&ends, scale * 0.065) {
+            return None;
+        }
+    } else {
+        for &p in points {
+            if near_edge(p) {
+                outline.push(p);
+            } else if !inside(p) {
+                return None;
+            }
+        }
+        if outline.len() == points.len() {
+            return None;
+        }
+    }
+    if outline.len() < 3 {
+        return None;
+    }
+    let model = sampled_edges(&corners, true);
+    let figure = match corners.try_into() {
+        Ok(triangle) => Figure::Triangle(triangle),
+        Err(pts) => Figure::School {
+            kind: "polygon",
+            pts,
+            variant: 0,
+        },
+    };
+    let score = Scored::measure(figure, &outline, &model, scale);
+    (score.rms <= 0.025 && score.worst <= 0.060).then_some((score.figure, perimeter))
 }
 
 /// Centroid and principal axes of the filled convex contour. Integrating over the

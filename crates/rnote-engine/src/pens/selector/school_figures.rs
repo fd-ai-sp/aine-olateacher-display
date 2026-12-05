@@ -223,6 +223,12 @@ pub static CATALOG: LazyLock<Vec<Template>> = LazyLock::new(|| {
     };
     let polygons: &[(&str, &str, &str, &[Point])] = &[
         (
+            "funnel",
+            "漏斗",
+            "漏斗 交叉 沙漏 funnel",
+            &[[-0.26, 0.], [0.26, 0.], [-0.5, 0.78], [0.5, 0.78]],
+        ),
+        (
             "acute_triangle",
             "锐角三角形",
             "三角形 三个锐角",

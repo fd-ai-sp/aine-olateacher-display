@@ -4,7 +4,7 @@ use super::classroom_tools::ResourcePanel;
 use crate::{RnAppWindow, RnCanvas, RnCanvasWrapper};
 use adw::{prelude::*, subclass::prelude::ObjectSubclassIsExt};
 use gtk4::{self as gtk, gdk, glib};
-use p2d::math::Vector2;
+use p2d::{bounding_volume::BoundingVolume, math::Vector2};
 use rnote_compose::{
     Color,
     style::{Composer, smooth::SmoothOptions},
@@ -34,6 +34,7 @@ const BASIC: &[CatalogEntry] = &[
     ("ellipse", "椭圆", "圆"),
     ("polyline", "折线", "折线"),
     ("polygon", "多边形", "多边形"),
+    ("funnel", "漏斗", "交叉 沙漏 funnel"),
 ];
 const CURVES: &[CatalogEntry] = &[
     ("foci_ellipse", "焦点椭圆", "焦点"),
@@ -544,9 +545,23 @@ fn component_button(
         stroke_width: if quick { 1.0 } else { 1.55 },
         ..Default::default()
     };
+    let ink_span = shapes
+        .iter()
+        .map(|shape| shape.composed_bounds(&draw_style))
+        .reduce(|a, b| a.merged(&b))
+        .map(|bounds| 2. * bounds.mins.abs().max(bounds.maxs.abs()));
     drawing.set_draw_func(move |_, cx, width, height| {
         let _ = cx.save();
-        cx.translate(f64::from(width) * 0.5, f64::from(height) * 0.5);
+        let size = Vector2::new(f64::from(width), f64::from(height));
+        cx.translate(size.x * 0.5, size.y * 0.5);
+        // Keep both rims and other tall outlines inside the fixed preview area.
+        if let Some(ink_span) = ink_span {
+            let available = size - Vector2::splat(2.);
+            let scale = (available / ink_span.max(Vector2::ONE))
+                .min_element()
+                .clamp(f64::EPSILON, 1.);
+            cx.scale(scale, scale);
+        }
         let mut native = piet_cairo::CairoRenderContext::new(cx);
         for shape in &shapes {
             shape.draw_composed(&mut native, &draw_style);

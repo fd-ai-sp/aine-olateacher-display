@@ -1,5 +1,163 @@
 use super::*;
 
+#[test]
+fn the_crossed_funnel_with_unequal_openings_fits_ink_and_worksheet_pixels() {
+    // Centerline traced from the reported board, including the bowed diagonals.
+    let outline = vec![
+        [148., 53.],
+        [163., 58.],
+        [212., 86.],
+        [258., 112.],
+        [286., 127.],
+        [247., 148.],
+        [202., 173.],
+        [148., 206.],
+        [93., 245.],
+        [55., 285.],
+        [27., 316.],
+        [21., 326.],
+        [39., 333.],
+        [122., 340.],
+        [247., 345.],
+        [328., 350.],
+        [362., 350.],
+        [358., 326.],
+        [342., 302.],
+        [302., 265.],
+        [252., 221.],
+        [202., 173.],
+        [175., 144.],
+        [165., 126.],
+        [156., 89.],
+        [148., 53.],
+    ];
+    let mut pixels = sampled_edges(&outline, false);
+    pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for (source, fit) in [
+        ("ink", recognize_ink(&[outline])),
+        ("pixels", fit_outline(&pixels)),
+    ] {
+        let funnel = |figure: &Figure| matches!(figure, Figure::School { kind: "funnel", .. });
+        assert!(
+            match &fit {
+                Fit::Certain(f) => funnel(f),
+                Fit::Candidates(v) => v.iter().any(funnel),
+                Fit::None => false,
+            },
+            "{source}: {fit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clean_tilted_funnel_straightens_without_a_confirmation() {
+    let vertices = [[85., 16.], [134., 33.], [27., 112.], [151., 157.]];
+    let [a, b, c, d] = vertices;
+    let strokes = [vec![d, a], vec![c, b], vec![a, b], vec![d, c]];
+    let fit = recognize_ink(&strokes);
+    assert!(
+        matches!(&fit, Fit::Certain(Figure::School { kind: "funnel", pts, .. })
+            if vertices.iter().all(|&v| pts.iter().any(|&p| distance(v, p) < 3.))),
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn a_small_bend_on_one_side_of_a_standard_triangle_is_straightened() {
+    let ink = [
+        vec![[20., 95.], [60., 68.], [105., 34.]],
+        vec![[105., 34.], [143., 64.], [169., 96.]],
+        vec![[20., 95.], [100., 94.], [168., 95.]],
+    ];
+    let fit = recognize_ink(&ink);
+    assert!(
+        matches!(&fit, Fit::Certain(Figure::School { kind, pts, .. })
+            if kind.ends_with("triangle") && pts.len() == 3),
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn a_wide_scalene_triangle_with_an_altitude_fits_its_three_straight_sides() {
+    // Three independently drawn sides and the separate dashes from the report.
+    let sides = [
+        vec![
+            [67., 230.],
+            [134., 191.],
+            [214., 156.],
+            [291., 114.],
+            [358., 81.],
+            [419., 51.],
+            [438., 39.],
+        ],
+        vec![
+            [441., 31.],
+            [457., 52.],
+            [489., 79.],
+            [538., 114.],
+            [577., 146.],
+            [616., 183.],
+            [637., 205.],
+            [648., 233.],
+        ],
+        vec![
+            [67., 230.],
+            [155., 230.],
+            [230., 231.],
+            [303., 231.],
+            [375., 229.],
+            [450., 226.],
+            [508., 225.],
+            [569., 230.],
+            [615., 231.],
+            [637., 236.],
+        ],
+    ];
+    let dashed = [
+        vec![[440., 42.], [443., 56.]],
+        vec![[443., 75.], [443., 86.], [446., 103.]],
+        vec![[442., 123.], [442., 138.], [440., 144.]],
+        vec![[435., 153.], [435., 176.]],
+        vec![[434., 187.], [434., 229.]],
+    ];
+    let solid = [vec![
+        [440., 38.],
+        [443., 80.],
+        [441., 124.],
+        [434., 188.],
+        [434., 229.],
+    ]];
+    for (style, altitude) in [
+        ("none", &[][..]),
+        ("dashed", &dashed[..]),
+        ("solid", &solid[..]),
+    ] {
+        let strokes = [altitude, &sides].concat();
+        let mut pixels: Vec<_> = strokes
+            .iter()
+            .flat_map(|s| sampled_edges(s, false))
+            .collect();
+        pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for (source, fit) in [
+            ("ink", recognize_ink(&strokes)),
+            ("pixels", fit_outline(&pixels)),
+        ] {
+            let corners: &[Point] = match &fit {
+                Fit::Certain(Figure::Triangle(v)) => v,
+                Fit::Certain(Figure::School { kind, pts, .. }) if kind.ends_with("triangle") => pts,
+                _ => panic!("{style} {source}: {fit:?}"),
+            };
+            assert_eq!(corners.len(), 3);
+            for expected in [[67., 230.], [441., 34.], [647., 235.]] {
+                assert!(
+                    corners.iter().any(|&p| distance(p, expected) < 16.),
+                    "{style} {source}: {corners:?}"
+                );
+            }
+        }
+    }
+}
+
 // A teacher draws the front square, then the receding edges and back face.
 // The same independent coordinates also stand for unordered worksheet pixels.
 #[test]
