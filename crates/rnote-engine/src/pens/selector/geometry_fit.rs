@@ -2,6 +2,7 @@
 use std::ops::Range;
 
 pub type Point = [f64; 2];
+const SHORT_TAIL_FRACTION: f64 = 0.13;
 #[path = "outline_fit.rs"]
 mod outline_fit;
 #[path = "school_figures.rs"]
@@ -234,6 +235,10 @@ pub fn recognize_ink(strokes: &[Vec<Point>]) -> Fit {
 /// When only the outer strokes form the figure, return their indices so the
 /// selector can replace those strokes while keeping the original interior ink.
 pub(crate) fn recognize_ink_selection(strokes: &[Vec<Point>]) -> (Fit, Option<Vec<usize>>) {
+    fit_ink_strokes(strokes, true)
+}
+
+fn fit_ink_strokes(strokes: &[Vec<Point>], consider_short_mark: bool) -> (Fit, Option<Vec<usize>>) {
     if let [stroke] = strokes
         && !stroke.is_empty()
         && stroke.iter().flatten().all(|v| v.is_finite())
@@ -299,12 +304,89 @@ pub(crate) fn recognize_ink_selection(strokes: &[Vec<Point>]) -> (Fit, Option<Ve
     {
         return (Fit::Certain(figure), Some(perimeter));
     }
+    if runs.len() == 1
+        && let Some(trace) = outline_fit::trim_overrun(&samples, scale)
+        && let Some(choices) = fit_trimmed_ink(&trace)
+    {
+        return (Fit::Candidates(choices), None);
+    }
     if matches!(result, Fit::None)
         && let Some(figure) = outline_fit::regularize(&samples, &runs, scale)
     {
         return (Fit::Candidates(vec![figure]), None);
     }
+    if consider_short_mark
+        && matches!(result, Fit::None)
+        && let Some((choices, perimeter)) = fit_beside_short_mark(&samples, &runs, scale)
+    {
+        return (Fit::Candidates(choices), Some(perimeter));
+    }
     (result, None)
+}
+
+/// Recover the ordinary geometry first. A shortened stroke always requires
+/// confirmation so the teacher can keep the full pen trace.
+fn fit_trimmed_ink(trace: &[Point]) -> Option<Vec<Figure>> {
+    let (lo, hi) = limits(trace);
+    let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let ends = [(trace[0], trace[trace.len() - 1])];
+    let length = stroke_travel(trace, 0.025 * scale);
+    match fit(trace, Some((length, &ends))) {
+        Fit::Certain(figure) => Some(vec![figure]),
+        Fit::Candidates(choices) => Some(choices),
+        Fit::None => outline_fit::regularize(trace, std::slice::from_ref(&(0..trace.len())), scale)
+            .map(|figure| vec![figure]),
+    }
+}
+
+/// Try the outline once with a short branch left out of the fit. As an independent
+/// pen stroke it remains on the board, just like a guide beside a figure.
+fn fit_beside_short_mark(
+    points: &[Point],
+    runs: &[Range<usize>],
+    scale: f64,
+) -> Option<(Vec<Figure>, Vec<usize>)> {
+    if runs.len() < 2 || scale < 12. {
+        return None;
+    }
+    let (mark, _) = runs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, run)| {
+            let stroke = &points[run.clone()];
+            let length: f64 = stroke.windows(2).map(|s| distance(s[0], s[1])).sum();
+            if length > SHORT_TAIL_FRACTION * scale {
+                return None;
+            }
+            let miss = |point| {
+                runs.iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .flat_map(|(_, run)| points[run.clone()].windows(2))
+                    .map(|s| distance_to_segment(point, s[0], s[1]))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let a = miss(stroke[0]);
+            let b = miss(stroke[stroke.len() - 1]);
+            (a.min(b) <= 0.02 * scale && a.max(b) > 0.03 * scale).then_some((i, a.max(b)))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let indices: Vec<_> = (0..runs.len()).filter(|&i| i != mark).collect();
+    let strokes: Vec<_> = indices
+        .iter()
+        .map(|&i| points[runs[i].clone()].to_vec())
+        .collect();
+    let (fit, perimeter) = fit_ink_strokes(&strokes, false);
+    let choices = match fit {
+        Fit::Certain(figure) => vec![figure],
+        Fit::Candidates(choices) => choices,
+        Fit::None => return None,
+    };
+    let perimeter = match perimeter {
+        Some(perimeter) => perimeter.into_iter().map(|i| indices[i]).collect(),
+        None => indices,
+    };
+    Some((choices, perimeter))
 }
 
 pub(crate) fn framed_dot(lo: Point, hi: Point) -> Fit {

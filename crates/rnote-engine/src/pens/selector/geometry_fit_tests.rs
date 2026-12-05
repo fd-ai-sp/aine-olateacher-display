@@ -97,7 +97,93 @@ fn a_closed_ink_outline_with_curved_sides_and_a_notch_offers_a_conversion() {
 }
 
 #[test]
+fn stopping_midway_on_an_irregular_outline_regularizes_the_written_segment() {
+    use kurbo::{ParamCurve, PathEl, PathSeg};
+
+    let mut trace = reported_irregular_contour();
+    trace.truncate(33);
+    let start = trace[0];
+    let end = *trace.last().unwrap();
+    let result = recognize_ink(&[trace]);
+    let Fit::Candidates(choices) = &result else {
+        panic!("the open stroke should offer a conversion: {result:?}");
+    };
+    let [Figure::Contour(path)] = choices.as_slice() else {
+        panic!("expected one open contour: {choices:?}");
+    };
+    assert!(!path.elements().contains(&PathEl::ClosePath));
+    let first = path.segments().next().unwrap().start();
+    let last = path.segments().last().unwrap().end();
+    assert!(distance(start, [first.x, first.y]) < 3.);
+    assert!(distance(end, [last.x, last.y]) < 3.);
+    assert!(
+        path.segments().any(|segment| {
+            let PathSeg::Line(line) = segment else {
+                return false;
+            };
+            let (a, b) = ([line.p0.x, line.p0.y], [line.p1.x, line.p1.y]);
+            distance(a, b) > 130. && distance_to_segment([169., 95.], a, b) < 5.
+        }),
+        "the long diagonal should stay straight: {path:?}"
+    );
+    assert!(
+        path.segments()
+            .any(|segment| matches!(segment, PathSeg::Cubic(_)))
+    );
+}
+
+#[test]
+fn a_short_tail_past_where_the_pen_closed_an_irregular_outline_can_be_trimmed() {
+    use kurbo::{ParamCurve, PathEl};
+
+    let mut trace = reported_irregular_contour();
+    let tip = [249., 31.];
+    trace.push(tip);
+    for _ in 0..2 {
+        let fit = recognize_ink(std::slice::from_ref(&trace));
+        let Fit::Candidates(choices) = &fit else {
+            panic!("the extra ink should still offer a conversion: {fit:?}");
+        };
+        let [Figure::Contour(path)] = choices.as_slice() else {
+            panic!("expected to recover the closed contour: {choices:?}");
+        };
+        assert!(path.elements().contains(&PathEl::ClosePath));
+        assert!(path.segments().all(|segment| (0..=50).all(|i| {
+            let p = segment.eval(f64::from(i) / 50.);
+            distance(tip, [p.x, p.y]) > 14.
+        })));
+        trace.reverse();
+    }
+}
+
+#[test]
+fn a_separate_short_branch_does_not_prevent_the_triangle_outline_from_being_found() {
+    let triangle = vec![
+        [20., 95.],
+        [65., 60.],
+        [105., 33.],
+        [141., 66.],
+        [170., 95.],
+        [107., 95.],
+        [20., 95.],
+    ];
+    let mark = vec![[96., 95.], [94., 112.]];
+    let (fit, perimeter) = recognize_ink_selection(&[triangle, mark]);
+    assert!(
+        matches!(&fit, Fit::Candidates(choices) if choices.iter().any(|figure| match figure {
+            Figure::Triangle(_) => true,
+            Figure::School { kind, .. } => kind.ends_with("_triangle"),
+            _ => false,
+        })),
+        "{fit:?}"
+    );
+    assert_eq!(perimeter, Some(vec![0]), "the separate pen stroke survives");
+}
+
+#[test]
 fn pen_lifts_in_one_irregular_perimeter_still_produce_a_single_outline() {
+    use kurbo::PathEl;
+
     let trace = reported_irregular_contour();
     let runs = [
         trace[..=22].to_vec(),
@@ -108,7 +194,12 @@ fn pen_lifts_in_one_irregular_perimeter_still_produce_a_single_outline() {
         recognize_ink(&runs),
         Fit::Candidates(choices) if matches!(choices.as_slice(), [Figure::Contour(_)])
     ));
-    assert!(matches!(recognize_ink(&runs[..2]), Fit::None));
+    assert!(matches!(
+        recognize_ink(&runs[..2]),
+        Fit::Candidates(choices) if matches!(choices.as_slice(), [Figure::Contour(path)] if !path.elements().contains(&PathEl::ClosePath))
+    ));
+    let separate = [trace[..=7].to_vec(), trace[15..=22].to_vec()];
+    assert!(matches!(recognize_ink(&separate), Fit::None));
 }
 
 #[test]
@@ -547,10 +638,14 @@ fn stopping_short_on_a_drawn_side_offers_the_polygon_for_confirmation() {
         "{result:?}"
     );
 
-    // Same endpoint gap, but this outline lacks its entire fourth side.
+    // A missing fourth side should stay open, even though the two ends are close.
     let open_u = vec![[0., 0.], [150., 0.], [150., 30.], [0., 30.]];
     let result = recognize_ink(&[open_u]);
-    assert!(matches!(result, Fit::None), "{result:?}");
+    assert!(
+        matches!(&result, Fit::Candidates(choices) if matches!(choices.as_slice(), [Figure::Contour(path)]
+            if !path.elements().contains(&kurbo::PathEl::ClosePath))),
+        "{result:?}"
+    );
 }
 
 #[test]
