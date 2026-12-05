@@ -65,7 +65,6 @@ def main():
     run("glib-compile-schemas", schemas)
     for rel in ["etc/fonts", "share/fontconfig", "share/icons/Adwaita", "share/icons/hicolor", "share/mime", "share/licenses"]:
         shutil.copytree(prefix / rel, out / rel, dirs_exist_ok=True)
-    shutil.copytree(project / "crates/rnote-engine/data/sounds", share / "rnote/sounds")
     for lang, source in [("zh_CN", "zh_Hans"), ("zh_Hans", "zh_Hans"), ("zh_TW", "zh_Hant")]:
         target = share / "locale" / lang / "LC_MESSAGES"
         target.mkdir(parents=True)

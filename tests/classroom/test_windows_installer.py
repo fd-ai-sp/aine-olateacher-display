@@ -35,6 +35,11 @@ class CurrentUserSetup(unittest.TestCase):
         inputs = re.findall(r'(?mi)^\s*File\s+/r\s+"([^"]+)"', portable)
         self.assertEqual(inputs, [r"${ClassroomPayload}\*"])
 
+    def test_windows_packages_do_not_ship_pen_sounds(self):
+        portable = (self.project / "build-aux/portable_classroom.py").read_text(encoding="utf-8")
+        self.assertNotIn("data/sounds", portable)
+        self.assertNotIn(r"data\sounds", self.script)
+
     def test_installer_and_uninstaller_ship_one_complete_simplified_chinese_interface(self):
         root = self.project / "build-aux" / "installer"
         languages = self.script.split("[Languages]", 1)[1].split("[Messages]", 1)[0]

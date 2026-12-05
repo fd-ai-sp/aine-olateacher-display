@@ -1178,10 +1178,6 @@ msgstr "_Pozíciók rögzítése"
 msgid "Respect Borders When Pasting"
 msgstr "Szegélyek tiszteletben tartása beillesztéskor"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_Ceruza hangok"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Rajzolás _érintéses bemenettel"

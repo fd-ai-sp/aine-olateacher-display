@@ -31,12 +31,12 @@ prerequisites:
     if [[ ('{{linux_distr}}' =~ 'fedora') ]]; then
         {{sudo_cmd}} dnf install -y \
             gcc gcc-c++ clang clang-devel python3 make cmake meson just git appstream gettext desktop-file-utils \
-            shared-mime-info kernel-devel gtk4-devel libadwaita-devel alsa-lib-devel appstream-devel
+            shared-mime-info kernel-devel gtk4-devel libadwaita-devel appstream-devel
     elif [[ '{{linux_distr}}' =~ 'debian' || '{{linux_distr}}' =~ 'ubuntu' ]]; then
         {{sudo_cmd}} apt-get update
         {{sudo_cmd}} apt-get install -y \
             build-essential clang libclang-dev python3 make cmake meson just git appstream gettext desktop-file-utils \
-            shared-mime-info libgtk-4-dev libadwaita-1-dev libasound2-dev libappstream-dev
+            shared-mime-info libgtk-4-dev libadwaita-1-dev libappstream-dev
     else
         echo "Unable to install system dependencies, unsupported distro."
         exit 1

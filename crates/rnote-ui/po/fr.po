@@ -1195,10 +1195,6 @@ msgstr "Aligner à la grille"
 msgid "Respect Borders When Pasting"
 msgstr "Respectez les bordures lors du collage"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "Sons du _stylo"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Dessiner avec la saisie _tactile"

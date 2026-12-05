@@ -14,7 +14,6 @@ finish-args:
     - "--socket=fallback-x11"
     - "--device=dri"
     - "--share=ipc"
-    - "--socket=pulseaudio"
     - "--filesystem=xdg-documents"
     - "--filesystem=xdg-pictures"
     - "--filesystem=xdg-desktop"

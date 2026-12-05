@@ -1175,10 +1175,6 @@ msgstr "_Posisi Snap"
 msgid "Respect Borders When Pasting"
 msgstr "Respek Batas Saat Menempel"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_Suara Pena"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Gambar dengan _Masukan Sentuhan"

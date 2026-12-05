@@ -1220,10 +1220,6 @@ msgstr "_حاذِ المواضع"
 msgid "Respect Borders When Pasting"
 msgstr "راعِ الحدود عند اللصق"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_أصوات القلم"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "ارسم باللمس"

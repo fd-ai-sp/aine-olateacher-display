@@ -23,7 +23,7 @@ mod imp;
 // Imports
 use crate::{
     FileType, RnApp, RnCanvas, RnCanvasWrapper, RnMainHeader, RnOverlays, RnSidebar, config,
-    dialogs, env,
+    dialogs,
 };
 use adw::{prelude::*, subclass::prelude::*};
 use core::cell::{Ref, RefMut};
@@ -68,16 +68,6 @@ impl RnAppWindow {
 
     pub(crate) fn document_config_preset_mut(&self) -> RefMut<'_, DocumentConfig> {
         self.imp().document_config_preset.borrow_mut()
-    }
-
-    #[allow(unused)]
-    pub(crate) fn pen_sounds(&self) -> bool {
-        self.property::<bool>("pen-sounds")
-    }
-
-    #[allow(unused)]
-    pub(crate) fn set_pen_sounds(&self, pen_sounds: bool) {
-        self.set_property("pen-sounds", pen_sounds.to_value());
     }
 
     #[allow(unused)]
@@ -491,7 +481,7 @@ impl RnAppWindow {
         let widget_flags = wrapper
             .canvas()
             .engine_mut()
-            .install_config(self.engine_config(), crate::env::pkg_data_dir().ok());
+            .install_config(self.engine_config());
         wrapper.canvas().engine_mut().document.config = self.document_config_preset_ref().clone();
         #[cfg(windows)]
         classroom::setup_canvas(self, &wrapper.canvas());
@@ -877,7 +867,6 @@ impl RnAppWindow {
 
             // Avoids already borrowed
             let pen_style = canvas.engine_ref().current_pen_style_w_override();
-            let pen_sounds = canvas.engine_ref().pen_sounds();
             let snap_positions = self.engine_config().read().snap_positions;
             let total_zoom = canvas.engine_ref().camera.total_zoom();
             let can_undo = canvas.engine_ref().can_undo();
@@ -896,7 +885,6 @@ impl RnAppWindow {
                 .canvasmenu()
                 .refresh_zoom_reset_label(total_zoom);
             self.set_pen_style(pen_style);
-            self.set_pen_sounds(pen_sounds);
             self.set_snap_positions(snap_positions);
             self.set_visual_debug(visual_debug);
 
@@ -1116,9 +1104,7 @@ impl RnAppWindow {
         }
 
         if let Some(canvas) = self.active_tab_canvas() {
-            let widget_flags = canvas
-                .engine_mut()
-                .install_config(self.engine_config(), env::pkg_data_dir().ok());
+            let widget_flags = canvas.engine_mut().install_config(self.engine_config());
             self.handle_widget_flags(widget_flags, &canvas);
         }
         Ok(())

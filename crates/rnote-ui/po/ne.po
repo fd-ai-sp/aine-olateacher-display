@@ -1199,10 +1199,6 @@ msgstr "_स्थानहरू स्न्याप गर्नुहोस
 msgid "Respect Borders When Pasting"
 msgstr "टाँस्दा सीमानाहरूको सम्मान गर्नुहोस्"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_कलमको आवाज"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "टच इनपुटले चित्र बनाउनुहोस्"

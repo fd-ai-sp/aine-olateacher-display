@@ -42,7 +42,6 @@ version_major = version_array[0].to_int()
 version_minor = version_array[1].to_int()
 version_micro = version_array[2].to_int()
 
-pkgdatadir = datadir / app_name
 iconsdir = datadir / 'icons'
 gettext_package = app_name
 app_idpath = '/com/github/flxzt/' + app_name + '/'

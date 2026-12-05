@@ -15,7 +15,7 @@ pub(crate) async fn run_import(
 
     let config = EngineConfigShared::default();
     let mut engine = Engine::default();
-    let _ = engine.install_config(&config, None);
+    let _ = engine.install_config(&config);
 
     apply_import_prefs(&config, xopp_dpi)?;
 

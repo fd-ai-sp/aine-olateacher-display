@@ -1,6 +1,5 @@
 # Specify sources
 rnote_engine_sources = files(
-    'audioplayer.rs',
     'camera.rs',
     'classroom_document.rs',
     'document/background.rs',

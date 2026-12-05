@@ -1200,10 +1200,6 @@ msgstr "অবস্থানে _স্ন্যাপ করুন"
 msgid "Respect Borders When Pasting"
 msgstr "পেস্ট করার সময় সীমানা সম্মান করে"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_কলমের ধ্বনি"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "_টাচ ইনপুট দিয়ে আঁকুন"

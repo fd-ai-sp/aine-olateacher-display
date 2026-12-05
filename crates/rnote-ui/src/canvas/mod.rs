@@ -9,7 +9,7 @@ pub(crate) use input::reject_pointer_input;
 
 // Imports
 use crate::boxed::WidgetFlagsBoxed;
-use crate::{RnAppWindow, config, env};
+use crate::{RnAppWindow, config};
 use chrono::prelude::*;
 use futures::StreamExt;
 use gettextrs::gettext;
@@ -1574,9 +1574,7 @@ impl RnCanvas {
             self.disconnect(old);
         }
 
-        let widget_flags = self
-            .engine_mut()
-            .install_config(appwindow.engine_config(), env::pkg_data_dir().ok());
+        let widget_flags = self.engine_mut().install_config(appwindow.engine_config());
         appwindow.handle_widget_flags(widget_flags, self);
     }
 

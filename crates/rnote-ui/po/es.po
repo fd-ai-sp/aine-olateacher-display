@@ -1178,10 +1178,6 @@ msgstr "_Posiciones rápidas"
 msgid "Respect Borders When Pasting"
 msgstr "Respetar los bordes al pegar"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "Sonidos de _bolígrafo"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Dibujar con entrada _táctil"

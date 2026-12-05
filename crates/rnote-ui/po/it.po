@@ -1178,10 +1178,6 @@ msgstr "_Aggancia alla griglia"
 msgid "Respect Borders When Pasting"
 msgstr "Rispetta i bordi quando incolli"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_Suoni Penna"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Disegna Con _Input Touch"

@@ -565,8 +565,6 @@ mod tests {
                 document: &engine.document,
                 store: &engine.store,
                 camera: &engine.camera,
-                #[cfg(feature = "ui")]
-                audioplayer: &None,
                 animation: &engine.animation,
             };
             let area = Aabb::new_positive(Vector2::ZERO, Vector2::splat(300.));
@@ -629,8 +627,6 @@ mod tests {
             document: &engine.document,
             store: &engine.store,
             camera: &engine.camera,
-            #[cfg(feature = "ui")]
-            audioplayer: &None,
             animation: &engine.animation,
         };
         let image = Image::gen_with_piet(|cx| selector.draw_on_doc(cx, &view), area, 1.).unwrap();

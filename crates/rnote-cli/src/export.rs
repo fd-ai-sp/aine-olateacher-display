@@ -32,7 +32,7 @@ pub(crate) async fn run_export(
 
     let config = EngineConfigShared::default();
     let mut engine = Engine::default();
-    let _ = engine.install_config(&config, None);
+    let _ = engine.install_config(&config);
     let mut on_conflict_overwrite = None;
     let output_file = match &export_command {
         cli::ExportCommand::Doc { file_args, .. } => file_args.output_file.as_ref(),

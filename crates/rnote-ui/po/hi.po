@@ -1175,10 +1175,6 @@ msgstr "स्थिति स्नैप करें (_S)"
 msgid "Respect Borders When Pasting"
 msgstr "पेस्ट करते समय सीमाओं का सम्मान करें"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "पेन ध्वनियां (_P)"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "टच इनपुट से ड्रा करें (_T)"

@@ -1174,10 +1174,6 @@ msgstr "捕获位置 [_S]"
 msgid "Respect Borders When Pasting"
 msgstr "粘贴时注意边界"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "手写笔音效 [_P]"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "使用触摸绘制 [_T]"

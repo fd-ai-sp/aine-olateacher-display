@@ -31,7 +31,6 @@ Written in Rust and GTK4.
 - Different document expansion layouts ( fixed pages, continuous vertical, infinite in every direction, .. )
 - Customizable background colors, patterns, sizes
 - Customizable page format
-- (Optional) pen sounds
 - Reconfigurable stylus button shortcuts
 - An integrated workspace browser for quick access to related files
 - Drag & Drop, clipboard support
@@ -227,7 +226,6 @@ Rnote is available under GPL-3.0-or-later. See the LICENSE file for more info.
 ## Credits
 
 - A huge thanks to the contributors, translators and to all that donated. You are the ones that help keep the project going!
-- [Freesound](https://freesound.org/) is the source for the pen sounds. The individual sounds are credited in `sounds/Licenses.md`
 - [Rough.js](https://roughjs.com/) provides the algorithms for implementation of Rnote's rough shapes.
 - [Pizarra](https://pizarra.categulario.xyz/en/) is an innovative drawing app with advanced shaping and featuring an infinite zoom. It is a great inspiration of the architecture of Rnote. Go check it out!
 

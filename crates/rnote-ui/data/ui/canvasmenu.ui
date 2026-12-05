@@ -31,11 +31,6 @@
             <attribute name="action">win.respect-borders</attribute>
           </item>
           <item>
-            <attribute name="label" translatable="yes">_Pen Sounds</attribute>
-            <attribute name="toggle" />
-            <attribute name="action">win.pen-sounds</attribute>
-          </item>
-          <item>
             <attribute name="label" translatable="yes">Draw With _Touch Input</attribute>
             <attribute name="toggle" />
             <attribute name="action">win.touch-drawing</attribute>

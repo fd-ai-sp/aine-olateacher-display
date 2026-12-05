@@ -1198,10 +1198,6 @@ msgstr "_Привязка фигур"
 msgid "Respect Borders When Pasting"
 msgstr "Соблюдать границы при вставке"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "Звуки пера"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Рисование пальцем"

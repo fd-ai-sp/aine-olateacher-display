@@ -1201,10 +1201,6 @@ msgstr "位置をスナップ(_S)"
 msgid "Respect Borders When Pasting"
 msgstr ""
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "ペンの音(_P)"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "タッチ入力で描く(_T)"

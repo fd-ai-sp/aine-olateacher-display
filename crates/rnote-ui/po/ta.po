@@ -1194,10 +1194,6 @@ msgstr "சொடக்கு நிலைகள் (_S)"
 msgid "Respect Borders When Pasting"
 msgstr "ஒட்டும்போது எல்லைகளை மதிக்கவும்"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "பேனா ஒலிகள் (_P)"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "தொடு (_T) உள்ளீடு மூலம் வரையவும்"

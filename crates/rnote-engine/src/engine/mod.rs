@@ -39,7 +39,6 @@ use rnote_compose::penevent::{PenEvent, ShortcutKey};
 use rnote_compose::{Color, SplitOrder};
 use serde::{Deserialize, Serialize};
 use snapshot::Snapshotable;
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tracing::error;
@@ -52,8 +51,6 @@ pub struct EngineView<'a> {
     pub document: &'a Document,
     pub store: &'a StrokeStore,
     pub camera: &'a Camera,
-    #[cfg(feature = "ui")]
-    pub audioplayer: &'a Option<crate::AudioPlayer>,
     pub animation: &'a Animation,
 }
 
@@ -67,8 +64,6 @@ macro_rules! engine_view {
             document: &$engine.document,
             store: &$engine.store,
             camera: &$engine.camera,
-            #[cfg(feature = "ui")]
-            audioplayer: &$engine.audioplayer,
             animation: &$engine.animation,
         }
     };
@@ -82,8 +77,6 @@ pub struct EngineViewMut<'a> {
     pub document: &'a mut Document,
     pub store: &'a mut StrokeStore,
     pub camera: &'a mut Camera,
-    #[cfg(feature = "ui")]
-    pub audioplayer: &'a mut Option<crate::AudioPlayer>,
     pub animation: &'a mut Animation,
 }
 
@@ -97,8 +90,6 @@ macro_rules! engine_view_mut {
             document: &mut $engine.document,
             store: &mut $engine.store,
             camera: &mut $engine.camera,
-            #[cfg(feature = "ui")]
-            audioplayer: &mut $engine.audioplayer,
             animation: &mut $engine.animation,
         }
     };
@@ -113,8 +104,6 @@ impl EngineViewMut<'_> {
             document: self.document,
             store: self.store,
             camera: self.camera,
-            #[cfg(feature = "ui")]
-            audioplayer: self.audioplayer,
             animation: self.animation,
         }
     }
@@ -192,9 +181,6 @@ pub struct Engine {
     #[serde(rename = "penholder")]
     pub penholder: PenHolder,
 
-    #[cfg(feature = "ui")]
-    #[serde(skip)]
-    audioplayer: Option<crate::AudioPlayer>,
     #[serde(skip)]
     pub animation: Animation,
     // the task sender. Must not be modified, only cloned.
@@ -227,8 +213,6 @@ impl Default for Engine {
             camera: Camera::default(),
             penholder: PenHolder::default(),
 
-            #[cfg(feature = "ui")]
-            audioplayer: None,
             animation: Animation::default(),
             tasks_tx: EngineTaskSender(tasks_tx),
             tasks_rx: Some(EngineTaskReceiver(tasks_rx)),
@@ -245,17 +229,10 @@ impl Default for Engine {
 impl Engine {
     pub(crate) const STROKE_BOUNDS_INTERSECTION_TOLERANCE: f64 = 1e-3;
 
-    pub fn install_config(
-        &mut self,
-        config: &EngineConfigShared,
-        data_dir: Option<PathBuf>,
-    ) -> WidgetFlags {
+    pub fn install_config(&mut self, config: &EngineConfigShared) -> WidgetFlags {
         let mut widget_flags = WidgetFlags::default();
 
-        let pen_sounds = config.read().pen_sounds;
-
         self.config = config.clone();
-        self.set_pen_sounds(pen_sounds, data_dir);
 
         widget_flags |= self
             .penholder
@@ -272,44 +249,6 @@ impl Engine {
 
     pub fn take_engine_tasks_rx(&mut self) -> Option<EngineTaskReceiver> {
         self.tasks_rx.take()
-    }
-
-    /// Whether pen sounds are enabled.
-    pub fn pen_sounds(&self) -> bool {
-        self.config.read().pen_sounds
-    }
-
-    /// Enables/disables the pen sounds.
-    ///
-    /// If pen sound should be enabled, the pkg data dir must be provided.
-    pub fn set_pen_sounds(&mut self, pen_sounds: bool, pkg_data_dir: Option<PathBuf>) {
-        self.config.write().pen_sounds = pen_sounds;
-
-        #[cfg(feature = "ui")]
-        {
-            if pen_sounds {
-                if let Some(pkg_data_dir) = pkg_data_dir {
-                    // Only create and init a new audioplayer if it does not already exist
-                    if self.audioplayer.is_none() {
-                        self.audioplayer = match crate::AudioPlayer::new_init(pkg_data_dir) {
-                            Ok(audioplayer) => Some(audioplayer),
-                            Err(e) => {
-                                error!(
-                                    "Creating a new audioplayer failed while enabling pen sounds, Err: {e:?}"
-                                );
-                                None
-                            }
-                        }
-                    }
-                }
-            } else {
-                self.audioplayer.take();
-            }
-        }
-        #[cfg(not(feature = "ui"))]
-        {
-            let _ = pkg_data_dir;
-        }
     }
 
     pub fn optimize_epd(&self) -> bool {

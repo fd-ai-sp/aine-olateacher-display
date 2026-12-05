@@ -27,8 +27,7 @@ The codebase is separated into multiple crates that have specific purposes and s
     The main "Engine" type is responsible for keeping an undo-stack and utilizes the Clone-On-Write datastructure
     of the "store" to achieve that.
 
-    There are also smaller utilities and features like the "Camera" which is responsible for the canvas viewport,
-    "AudioPlayer" to play pen sounds when enabled, .. .
+    The "Camera" manages the canvas viewport.
 
 - `rnote-cli` : basic CLI frontend that takes the engine as dependency and uses the "clap" crate.
     Intended to be used by power-users for automating format conversions or exports and other miscellaneous tasks.

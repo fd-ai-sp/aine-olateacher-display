@@ -1194,10 +1194,6 @@ msgstr "_Pozycje Przyciągania"
 msgid "Respect Borders When Pasting"
 msgstr "Respektuj Granice Podczas Wklejania"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "Dźwięki _pióra"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Rysuj za pomocą do_tyku"

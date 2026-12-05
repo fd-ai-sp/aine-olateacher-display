@@ -1173,10 +1173,6 @@ msgstr "_Positionen einrasten"
 msgid "Respect Borders When Pasting"
 msgstr "Beachte die Ränder beim Einfügen"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "Stift_klänge"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "Zeichne mit _Toucheingabe"

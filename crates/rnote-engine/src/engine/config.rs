@@ -14,8 +14,6 @@ pub struct EngineConfig {
     pub import_prefs: ImportPrefs,
     #[serde(rename = "export_prefs")]
     pub export_prefs: ExportPrefs,
-    #[serde(rename = "pen_sounds")]
-    pub pen_sounds: bool,
     #[serde(rename = "optimize_epd")]
     pub optimize_epd: bool,
     #[serde(rename = "snap_positions")]
@@ -53,9 +51,23 @@ impl EngineConfigShared {
         write.pens_config = config.pens_config;
         write.import_prefs = config.import_prefs;
         write.export_prefs = config.export_prefs;
-        write.pen_sounds = config.pen_sounds;
         write.optimize_epd = config.optimize_epd;
         write.snap_positions = config.snap_positions;
         write.visual_debug = config.visual_debug;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EngineConfig;
+
+    #[test]
+    fn loads_legacy_settings_without_persisting_pen_sounds() {
+        let config: EngineConfig =
+            serde_json::from_str(r#"{"pen_sounds":true,"snap_positions":true}"#).unwrap();
+
+        assert!(config.snap_positions);
+        let saved = serde_json::to_value(config).unwrap();
+        assert!(saved.get("pen_sounds").is_none());
     }
 }

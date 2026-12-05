@@ -1203,10 +1203,6 @@ msgstr "_Çıtçıtlı Konumlar"
 msgid "Respect Borders When Pasting"
 msgstr "Yapıştırırken Kenarlıkları Koru"
 
-#: crates/rnote-ui/data/ui/canvasmenu.ui:34
-msgid "_Pen Sounds"
-msgstr "_Kalem Sesleri"
-
 #: crates/rnote-ui/data/ui/canvasmenu.ui:39
 msgid "Draw With _Touch Input"
 msgstr "_Dokunmatik Girdiyle Çiz"

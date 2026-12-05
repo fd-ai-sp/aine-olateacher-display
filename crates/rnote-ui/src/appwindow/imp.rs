@@ -27,7 +27,6 @@ pub(crate) struct RnAppWindow {
     pub(crate) closing_board_for_replacement: Cell<bool>,
     pub(crate) engine_config: EngineConfigShared,
     pub(crate) document_config_preset: RefCell<DocumentConfig>,
-    pub(crate) pen_sounds: Cell<bool>,
     pub(crate) snap_positions: Cell<bool>,
     pub(crate) pen_style: Cell<PenStyle>,
     pub(crate) autosave: Cell<bool>,
@@ -76,7 +75,6 @@ impl Default for RnAppWindow {
             closing_board_for_replacement: Cell::new(false),
             engine_config: EngineConfigShared::default(),
             document_config_preset: RefCell::new(DocumentConfig::default()),
-            pen_sounds: Cell::new(true),
             snap_positions: Cell::new(true),
             pen_style: Cell::new(PenStyle::default()),
             autosave: Cell::new(true),
@@ -177,9 +175,6 @@ impl ObjectImpl for RnAppWindow {
     fn properties() -> &'static [glib::ParamSpec] {
         static PROPERTIES: Lazy<Vec<glib::ParamSpec>> = Lazy::new(|| {
             vec![
-                glib::ParamSpecBoolean::builder("pen-sounds")
-                    .default_value(false)
-                    .build(),
                 glib::ParamSpecBoolean::builder("snap-positions")
                     .default_value(false)
                     .build(),
@@ -231,7 +226,6 @@ impl ObjectImpl for RnAppWindow {
 
     fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
         match pspec.name() {
-            "pen-sounds" => self.pen_sounds.get().to_value(),
             "snap-positions" => self.snap_positions.get().to_value(),
             "pen-style" => self.pen_style.get().to_variant().to_value(),
             "autosave" => self.autosave.get().to_value(),
@@ -253,15 +247,6 @@ impl ObjectImpl for RnAppWindow {
     fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
         let obj = self.obj();
         match pspec.name() {
-            "pen-sounds" => {
-                let pen_sounds: bool = value.get().expect("The value needs to be of type `bool`");
-                self.pen_sounds.replace(pen_sounds);
-                if let Some(canvas) = obj.active_tab_canvas() {
-                    canvas
-                        .engine_mut()
-                        .set_pen_sounds(pen_sounds, crate::env::pkg_data_dir().ok());
-                }
-            }
             "snap-positions" => {
                 let snap_positions: bool =
                     value.get().expect("The value needs to be of type `bool`");

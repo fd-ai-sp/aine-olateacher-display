@@ -540,53 +540,48 @@ impl Typewriter {
                 propagate: EventPropagation::Proceed,
                 progress: PenProgress::Idle,
             },
-            TypewriterState::Start(pos) => {
-                #[cfg(feature = "ui")]
-                super::play_sound(Some(keyboard_key), engine_view.audioplayer);
+            TypewriterState::Start(pos) => match keyboard_key {
+                KeyboardKey::Unicode(keychar) => {
+                    text_style.ranged_text_attributes.clear();
+                    text_style.set_max_width(Some(text_width));
+                    let textstroke = TextStroke::new(String::from(keychar), *pos, text_style);
+                    let mut cursor = GraphemeCursor::new(0, textstroke.text.len(), true);
 
-                match keyboard_key {
-                    KeyboardKey::Unicode(keychar) => {
-                        text_style.ranged_text_attributes.clear();
-                        text_style.set_max_width(Some(text_width));
-                        let textstroke = TextStroke::new(String::from(keychar), *pos, text_style);
-                        let mut cursor = GraphemeCursor::new(0, textstroke.text.len(), true);
+                    textstroke.move_cursor_forward(&mut cursor);
+                    let stroke_key = engine_view
+                        .store
+                        .insert_stroke(Stroke::TextStroke(textstroke), None);
+                    widget_flags |= engine_view
+                        .document
+                        .resize_autoexpand(engine_view.store, engine_view.camera);
+                    engine_view.store.regenerate_rendering_for_stroke(
+                        stroke_key,
+                        engine_view.camera.viewport(),
+                        engine_view.camera.image_scale(),
+                    );
 
-                        textstroke.move_cursor_forward(&mut cursor);
-                        let stroke_key = engine_view
-                            .store
-                            .insert_stroke(Stroke::TextStroke(textstroke), None);
-                        widget_flags |= engine_view
-                            .document
-                            .resize_autoexpand(engine_view.store, engine_view.camera);
-                        engine_view.store.regenerate_rendering_for_stroke(
-                            stroke_key,
-                            engine_view.camera.viewport(),
-                            engine_view.camera.image_scale(),
-                        );
+                    self.state = TypewriterState::Modifying {
+                        modify_state: ModifyState::Idle,
+                        stroke_key,
+                        cursor,
+                        pen_down: false,
+                    };
 
-                        self.state = TypewriterState::Modifying {
-                            modify_state: ModifyState::Idle,
-                            stroke_key,
-                            cursor,
-                            pen_down: false,
-                        };
+                    widget_flags |= engine_view.store.record(Instant::now());
+                    widget_flags.store_modified = true;
 
-                        widget_flags |= engine_view.store.record(Instant::now());
-                        widget_flags.store_modified = true;
-
-                        EventResult {
-                            handled: true,
-                            propagate: EventPropagation::Stop,
-                            progress: PenProgress::InProgress,
-                        }
-                    }
-                    _ => EventResult {
-                        handled: false,
-                        propagate: EventPropagation::Proceed,
+                    EventResult {
+                        handled: true,
+                        propagate: EventPropagation::Stop,
                         progress: PenProgress::InProgress,
-                    },
+                    }
                 }
-            }
+                _ => EventResult {
+                    handled: false,
+                    propagate: EventPropagation::Proceed,
+                    progress: PenProgress::InProgress,
+                },
+            },
             TypewriterState::Modifying {
                 modify_state,
                 stroke_key,
@@ -595,9 +590,6 @@ impl Typewriter {
             } => {
                 match modify_state {
                     ModifyState::Idle => {
-                        #[cfg(feature = "ui")]
-                        super::play_sound(Some(keyboard_key), engine_view.audioplayer);
-
                         if let Some(Stroke::TextStroke(textstroke)) =
                             engine_view.store.get_stroke_mut(*stroke_key)
                         {
@@ -878,9 +870,6 @@ impl Typewriter {
                         finished,
                         ..
                     } => {
-                        #[cfg(feature = "ui")]
-                        super::play_sound(Some(keyboard_key), engine_view.audioplayer);
-
                         if let Some(Stroke::TextStroke(textstroke)) =
                             engine_view.store.get_stroke_mut(*stroke_key)
                         {
@@ -1134,9 +1123,6 @@ impl Typewriter {
                 progress: PenProgress::Idle,
             },
             TypewriterState::Start(pos) => {
-                #[cfg(feature = "ui")]
-                super::play_sound(None, engine_view.audioplayer);
-
                 text_style.ranged_text_attributes.clear();
                 text_style.set_max_width(Some(text_width));
                 let text_len = text.len();
@@ -1177,9 +1163,6 @@ impl Typewriter {
             } => {
                 match modify_state {
                     ModifyState::Idle => {
-                        #[cfg(feature = "ui")]
-                        super::play_sound(None, engine_view.audioplayer);
-
                         if let Some(Stroke::TextStroke(textstroke)) =
                             engine_view.store.get_stroke_mut(*stroke_key)
                         {
@@ -1220,9 +1203,6 @@ impl Typewriter {
                         finished,
                         ..
                     } => {
-                        #[cfg(feature = "ui")]
-                        super::play_sound(None, engine_view.audioplayer);
-
                         if let Some(Stroke::TextStroke(textstroke)) =
                             engine_view.store.get_stroke_mut(*stroke_key)
                         {

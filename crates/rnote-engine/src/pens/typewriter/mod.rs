@@ -970,13 +970,3 @@ impl Typewriter {
         self.cursor_visible = true;
     }
 }
-
-#[cfg(feature = "ui")]
-fn play_sound(
-    keyboard_key: Option<rnote_compose::penevent::KeyboardKey>,
-    audioplayer: &mut Option<crate::AudioPlayer>,
-) {
-    if let Some(audioplayer) = audioplayer {
-        audioplayer.play_typewriter_key_sound(keyboard_key);
-    }
-}
