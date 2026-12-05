@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "rnote"
-version = "2.0.14"
+version = "2.0.15"
 dependencies = [
  "anyhow",
  "approx",

@@ -391,9 +391,32 @@ impl TouchPhase {
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TouchSample {
-    pub(crate) screen_position: Vector2,
-    pub(crate) element: Element,
-    pub(crate) time: Instant,
+    screen_position: Vector2,
+    element: Element,
+    time: Instant,
+}
+
+#[cfg(windows)]
+impl TouchSample {
+    /// Use the pressure axis while keeping the usual touch width at full contact.
+    /// WinPointer reports full pressure for contact without a pressure sensor.
+    pub(crate) fn new(
+        screen_position: Vector2,
+        document_position: Vector2,
+        pressure: Option<f64>,
+        time: Instant,
+    ) -> Self {
+        let pressure = pressure
+            .filter(|pressure| pressure.is_finite())
+            .map_or(Element::PRESSURE_DEFAULT, |pressure| {
+                pressure.clamp(0., 1.) * Element::PRESSURE_DEFAULT
+            });
+        Self {
+            screen_position,
+            element: Element::new(document_position, pressure),
+            time,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -402,13 +425,16 @@ pub(super) enum TouchStroke {
     #[default]
     Idle,
     Pending(usize, TouchSample),
-    Drawing(usize),
+    Drawing {
+        owner: usize,
+        pressure: f64,
+    },
 }
 
 #[cfg(windows)]
 impl TouchStroke {
     pub(super) fn is_drawing(&self) -> bool {
-        matches!(self, Self::Drawing(_))
+        matches!(self, Self::Drawing { .. })
     }
 
     /// Only an undecided contact can become a pinch or a long press. Ink,
@@ -437,11 +463,11 @@ impl TouchStroke {
                 sample.time,
             ))
         };
-        let finish = || {
+        let finish = |pressure| {
             Some(if let Some(sample) = sample {
                 (
                     PenEvent::Up {
-                        element: sample.element,
+                        element: Element::new(sample.element.pos, pressure),
                         modifier_keys: modifiers.clone(),
                     },
                     sample.time,
@@ -459,27 +485,35 @@ impl TouchStroke {
                 if owner == id && start.screen_position.distance(sample.screen_position) >= 5. =>
             {
                 // Replay the original point once the drag is intentional.
-                *self = Self::Drawing(id);
+                *self = Self::Drawing {
+                    owner: id,
+                    pressure: sample.element.pressure,
+                };
                 return [down(start), down(sample)];
             }
             (Self::Pending(owner, start), TouchPhase::End, _) if owner == id => {
                 *self = Self::Idle;
                 // A quick tap can still draw a dot or select an existing object.
                 if sample.is_some() {
-                    return [down(start), finish()];
+                    return [down(start), finish(start.element.pressure)];
                 }
             }
-            (Self::Drawing(owner), TouchPhase::Update, Some(sample)) if owner == id => {
+            (Self::Drawing { owner, .. }, TouchPhase::Update, Some(sample)) if owner == id => {
+                *self = Self::Drawing {
+                    owner,
+                    pressure: sample.element.pressure,
+                };
                 return [down(sample), None];
             }
-            (Self::Drawing(owner), TouchPhase::End, _) if owner == id => {
+            (Self::Drawing { owner, pressure }, TouchPhase::End, _) if owner == id => {
                 *self = Self::Idle;
-                return [finish(), None];
+                // The release axis can be zero once contact is lost.
+                return [finish(pressure), None];
             }
             (Self::Pending(owner, _), TouchPhase::Cancel, _) if owner == id => {
                 *self = Self::Idle;
             }
-            (Self::Drawing(owner), TouchPhase::Cancel, _) if owner == id => {
+            (Self::Drawing { owner, .. }, TouchPhase::Cancel, _) if owner == id => {
                 *self = Self::Idle;
                 return [Some((PenEvent::Cancel, Instant::now())), None];
             }
@@ -507,11 +541,12 @@ pub(super) fn handle_touch_controller_event(
         event.position().and_then(|(x, y)| {
             let (element, time) =
                 retrieve_pointer_elements(canvas, now, event, BacklogPolicy::Disable)?.pop()?;
-            Some(TouchSample {
-                screen_position: Vector2::new(x, y),
-                element,
+            Some(TouchSample::new(
+                Vector2::new(x, y),
+                element.pos,
+                event.axis(gdk::AxisUse::Pressure),
                 time,
-            })
+            ))
         })
     };
     canvas.handle_touch_sample(

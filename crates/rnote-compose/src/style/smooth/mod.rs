@@ -8,7 +8,7 @@ pub use smoothoptions::{LineCap, LineStyle, SmoothOptions};
 use super::Composer;
 use crate::PenPath;
 use crate::ext::Vector2Ext;
-use crate::penpath::{self, Segment};
+use crate::penpath::{self, Segment, SegmentTaper};
 use crate::shapes::{
     Arrow, CubicBezier, Ellipse, Line, Polygon, Polyline, QuadraticBezier, Rectangle, Shapeable,
 };
@@ -257,93 +257,59 @@ impl Composer<SmoothOptions> for PenPath {
 
         cx.save().unwrap();
 
-        for seg in self.segments.iter() {
-            if seg.end().pos == self.start.pos {
+        for (index, seg) in self.segments.iter().enumerate() {
+            let end = seg.end();
+            let taper = self.segment_taper(index);
+            if end.pos == self.start.pos && (taper.is_none() || end.pos == prev.pos) {
                 continue;
-            } else {
-                single_pos = false;
             }
+            single_pos = false;
 
-            let bez_path = {
-                match seg {
-                    Segment::LineTo { end } => {
-                        let (width_start, width_end) = (
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, prev.pressure),
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, end.pressure),
-                        );
-
-                        let bez_path = compose_lines_variable_width(
-                            &[Line {
-                                start: prev.pos,
-                                end: end.pos,
-                            }],
-                            width_start,
-                            width_end,
-                            options,
-                        );
-
-                        prev = *end;
-                        bez_path
-                    }
-                    Segment::QuadBezTo { cp, end } => {
-                        let (width_start, width_end) = (
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, prev.pressure),
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, end.pressure),
-                        );
-
-                        let quadbez = QuadraticBezier {
-                            start: prev.pos,
-                            cp: *cp,
-                            end: end.pos,
-                        };
-                        let n_splits = penpath::no_subsegments_for_segment_len(
-                            quadbez.outline_path().perimeter(0.25),
-                        )
-                        .max(2);
-                        let lines = quadbez.approx_with_lines(n_splits);
-                        let bez_path =
-                            compose_lines_variable_width(&lines, width_start, width_end, options);
-
-                        prev = *end;
-                        bez_path
-                    }
-                    Segment::CubBezTo { cp1, cp2, end } => {
-                        let (width_start, width_end) = (
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, prev.pressure),
-                            options
-                                .pressure_curve
-                                .apply(options.stroke_width, end.pressure),
-                        );
-
-                        let cubbez = CubicBezier {
-                            start: prev.pos,
-                            cp1: *cp1,
-                            cp2: *cp2,
-                            end: end.pos,
-                        };
-                        let n_splits = penpath::no_subsegments_for_segment_len(
-                            cubbez.outline_path().perimeter(0.25),
-                        )
-                        .max(2);
-                        let lines = cubbez.approx_with_lines(n_splits);
-                        let bez_path =
-                            compose_lines_variable_width(&lines, width_start, width_end, options);
-
-                        prev = *end;
-                        bez_path
-                    }
+            let width_start = options
+                .pressure_curve
+                .apply(options.stroke_width, prev.pressure);
+            let width_end = options
+                .pressure_curve
+                .apply(options.stroke_width, end.pressure);
+            let bez_path = match seg {
+                Segment::LineTo { .. } => compose_lines_variable_width(
+                    &[Line {
+                        start: prev.pos,
+                        end: end.pos,
+                    }],
+                    width_start,
+                    width_end,
+                    taper,
+                ),
+                Segment::QuadBezTo { cp, .. } => {
+                    let quadbez = QuadraticBezier {
+                        start: prev.pos,
+                        cp: *cp,
+                        end: end.pos,
+                    };
+                    let n_splits = penpath::no_subsegments_for_segment_len(
+                        quadbez.outline_path().perimeter(0.25),
+                    )
+                    .max(2);
+                    let lines = quadbez.approx_with_lines(n_splits);
+                    compose_lines_variable_width(&lines, width_start, width_end, taper)
+                }
+                Segment::CubBezTo { cp1, cp2, .. } => {
+                    let cubbez = CubicBezier {
+                        start: prev.pos,
+                        cp1: *cp1,
+                        cp2: *cp2,
+                        end: end.pos,
+                    };
+                    let n_splits = penpath::no_subsegments_for_segment_len(
+                        cubbez.outline_path().perimeter(0.25),
+                    )
+                    .max(2);
+                    let lines = cubbez.approx_with_lines(n_splits);
+                    compose_lines_variable_width(&lines, width_start, width_end, taper)
                 }
             };
+            prev = end;
 
             // Outlines for debugging
             //let stroke_brush = cx.solid_brush(piet::Color::RED);
@@ -402,7 +368,7 @@ fn compose_lines_variable_width(
     lines: &[Line],
     start_width: f64,
     end_width: f64,
-    _options: &SmoothOptions,
+    taper: Option<SegmentTaper>,
 ) -> kurbo::BezPath {
     // The lines variable is ghosted here, to make sure we can only use the filtered
     let lines = lines
@@ -414,27 +380,34 @@ fn compose_lines_variable_width(
         return kurbo::BezPath::new();
     }
 
+    let width_at = |fraction| {
+        let pressure_width = start_width + (end_width - start_width) * fraction;
+        pressure_width * taper.map_or(1., |taper| taper.scale_at(fraction))
+    };
     let (pos_offset_coords, neg_offset_coords): (Vec<_>, Vec<_>) = lines
         .iter()
         .enumerate()
         .flat_map(|(i, line)| {
-            let line_start_width = start_width
-                + (end_width - start_width) * (f64::from(i as i32) / f64::from(n_lines as u32));
-            let line_end_width = start_width
-                + (end_width - start_width) * (f64::from(i as i32 + 1) / f64::from(n_lines as u32));
-
-            let dir_orth_unit = (line.end - line.start).orth_unit();
-
-            [
-                (
-                    line.start + dir_orth_unit * line_start_width * 0.5,
-                    line.start - dir_orth_unit * line_start_width * 0.5,
-                ),
-                (
-                    line.end + dir_orth_unit * line_end_width * 0.5,
-                    line.end - dir_orth_unit * line_end_width * 0.5,
-                ),
-            ]
+            let start = i as f64 / n_lines as f64;
+            let end = (i + 1) as f64 / n_lines as f64;
+            let normal = (line.end - line.start).orth_unit();
+            let offsets = |position: p2d::math::Vector2, fraction| {
+                let offset = normal * (width_at(fraction) * 0.5);
+                (position + offset, position - offset)
+            };
+            // A sample can span both the full-width part and the taper.
+            let transition = taper.and_then(|taper| {
+                let boundary = taper.start_fraction;
+                (start < boundary && boundary < end).then(|| {
+                    let position = line
+                        .start
+                        .lerp(line.end, (boundary - start) / (end - start));
+                    offsets(position, boundary)
+                })
+            });
+            std::iter::once(offsets(line.start, start))
+                .chain(transition)
+                .chain(std::iter::once(offsets(line.end, end)))
         })
         .unzip();
 
@@ -448,6 +421,8 @@ fn compose_lines_variable_width(
     let end_neg_offset_coord = neg_offset_coords.last().unwrap().to_owned();
 
     let mut bez_path = kurbo::BezPath::new();
+    let start_width = width_at(0.);
+    let end_width = width_at(1.);
 
     // Start cap
     if start_width > 0.0 && start_pos_offset_coord != start_neg_offset_coord {

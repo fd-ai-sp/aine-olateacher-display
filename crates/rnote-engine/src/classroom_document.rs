@@ -184,10 +184,7 @@ impl Item {
         };
         let start = Instant::now();
         let mut builder = crate::pens::brush::new_builder(kind, elements[0], start);
-        let mut path = PenPath {
-            start: elements[0],
-            segments: Vec::new(),
-        };
+        let mut path = PenPath::new(elements[0]);
         let mut elapsed = 0.;
         for (i, &element) in elements.iter().enumerate().skip(1) {
             elapsed = self.pts[i]
@@ -773,11 +770,7 @@ pub fn render_tool_item(value: &Value) -> Result<Value> {
             .push(serde_json::json!({"x":start.pos.x,"y":start.pos.y,"pressure":start.pressure}));
         for &seg in &ink.path.segments {
             let end = seg.end();
-            let flattened = PenPath {
-                start,
-                segments: vec![seg],
-            }
-            .to_kurbo_flattened(0.35);
+            let flattened = PenPath::new_w_segments(start, [seg]).to_kurbo_flattened(0.35);
             let points: Vec<_> = flattened
                 .elements()
                 .iter()

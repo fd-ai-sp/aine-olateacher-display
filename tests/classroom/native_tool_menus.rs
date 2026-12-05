@@ -179,8 +179,8 @@ fn exercise_touch_input(app: &RnApp) {
     use adw::subclass::prelude::ObjectSubclassIsExt;
     use p2d::bounding_volume::BoundingVolume;
     use rnote_compose::{penevent::PenEvent, penpath::Element, shapes::Shapeable};
-    use rnote_engine::{pens::PenMode, strokes::Stroke};
-    use std::time::Instant;
+    use rnote_engine::{Drawable, engine::EngineSnapshot, pens::PenMode, strokes::Stroke};
+    use std::time::{Duration, Instant};
 
     // Existing classrooms can have a saved setting from before finger drawing was available.
     app.app_settings()
@@ -246,11 +246,7 @@ fn exercise_touch_input(app: &RnApp) {
         canvas.handle_touch_sample(
             id,
             phase,
-            Some(TouchSample {
-                screen_position: pos,
-                element: Element::new(pos, Element::PRESSURE_DEFAULT),
-                time: Instant::now(),
-            }),
+            Some(TouchSample::new(pos, pos, None, Instant::now())),
             Default::default(),
         );
     };
@@ -402,6 +398,86 @@ fn exercise_touch_input(app: &RnApp) {
         after.extents().x > before.extents().x + 20.,
         "touching 18 px from a group corner must resize it"
     );
+
+    window.set_pen_style(PenStyle::Brush);
+    {
+        let config = window.engine_config();
+        let mut config = config.write();
+        let brush = &mut config.pens_config.brush_config;
+        brush.style = BrushStyle::Solid;
+        brush.builder_type = PenPathBuilderType::Simple;
+        brush.solid_options.stroke_width = 20.;
+        brush.solid_options.pressure_curve = PressureCurve::Linear;
+    }
+    let pressure_start = center + Vector2::new(-90., -60.);
+    let fast_start = pressure_start + Vector2::new(0., 36.);
+    let trial_start = Instant::now();
+    for (index, (origin, pixels_per_second)) in [(pressure_start, 100.), (fast_start, 1200.)]
+        .into_iter()
+        .enumerate()
+    {
+        let started = trial_start + Duration::from_secs(index as u64);
+        for (phase, x, pressure) in [
+            (TouchPhase::Begin, 0., 0.2),
+            (TouchPhase::Update, 24., 0.2),
+            (TouchPhase::Update, 48., 0.8),
+            (TouchPhase::End, 52., 0.),
+        ] {
+            let pos = origin + Vector2::new(x, 0.);
+            let time = started + Duration::from_secs_f64(x / pixels_per_second);
+            canvas.handle_touch_sample(
+                14 + index,
+                phase,
+                Some(TouchSample::new(pos, pos, Some(pressure), time)),
+                Default::default(),
+            );
+        }
+    }
+
+    let context = glib::MainContext::default();
+    let encoder = canvas.engine_ref().save_as_rnote_bytes("压感.olabn".into());
+    let saved = context.block_on(encoder).unwrap().unwrap();
+    let snapshot = context
+        .block_on(EngineSnapshot::load_from_rnote_bytes(saved))
+        .unwrap();
+    let rendered_widths = |origin| {
+        let brush = snapshot
+            .stroke_components
+            .values()
+            .find_map(|stroke| match &**stroke {
+                Stroke::BrushStroke(brush) if brush.path.start.pos.distance(origin) < 0.01 => {
+                    Some(brush)
+                }
+                _ => None,
+            })
+            .expect("the pressure-changing touch is saved as one brush stroke");
+        assert_eq!(brush.path.start.pressure, 0.1);
+        assert_eq!(
+            brush.path.segments.last().unwrap().end().pressure,
+            0.4,
+            "lifting a touch must keep its last contact pressure"
+        );
+
+        let mut raster = cairo::ImageSurface::create(cairo::Format::ARgb32, 60, 20).unwrap();
+        {
+            let paint = cairo::Context::new(&raster).unwrap();
+            paint.translate(4. - brush.path.start.pos.x, 10. - brush.path.start.pos.y);
+            brush.draw_to_cairo(&paint, 1.).unwrap();
+        }
+        let stride = raster.stride() as usize;
+        let pixels = raster.data().unwrap();
+        let width_at = |column: usize| {
+            pixels
+                .chunks_exact(stride)
+                .filter(|row| row[column * 4 + 3] > 127)
+                .count()
+        };
+        (width_at(16), width_at(54))
+    };
+    assert_eq!(rendered_widths(pressure_start), (2, 8));
+    let fast = rendered_widths(fast_start);
+    assert_eq!(fast.0, 2);
+    assert!(fast.1 < 8, "a fast touch lift should also taper: {fast:?}");
     window.close_force();
     iterate();
 }

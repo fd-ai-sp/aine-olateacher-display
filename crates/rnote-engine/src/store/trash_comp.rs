@@ -4,7 +4,6 @@ use super::{StrokeKey, StrokeStore};
 use crate::WidgetFlags;
 use crate::strokes::{BrushStroke, Stroke};
 use p2d::bounding_volume::{Aabb, BoundingVolume};
-use rnote_compose::PenPath;
 use rnote_compose::shapes::Shapeable;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -166,43 +165,31 @@ impl StrokeStore {
                             if let Some(first_hit) = hits.next() {
                                 let mut prev = first_hit;
                                 for hit in hits {
-                                    let split_slice = &brushstroke.path.segments[prev..hit];
-
-                                    // skip splits that don't have at least two segments (one's end as path start, one additional)
-                                    if split_slice.len() > 1 {
-                                        split.push(split_slice.to_vec());
+                                    // Each surviving section needs its start and at least one segment.
+                                    if hit - prev > 1 {
+                                        split.push(prev + 1..hit);
                                     }
-
                                     prev = hit;
                                 }
 
-                                // Catch the last
-                                let last_split = &brushstroke.path.segments[prev..];
-                                if last_split.len() > 1 {
-                                    split.push(last_split.to_vec());
+                                let segment_count = brushstroke.path.segments.len();
+                                if segment_count - prev > 1 {
+                                    split.push(prev + 1..segment_count);
                                 }
 
                                 for next_split in split {
-                                    let mut next_split_iter = next_split.into_iter();
-                                    let next_start = next_split_iter.next().unwrap().end();
-
                                     new_strokes.push((
                                         Stroke::BrushStroke(BrushStroke::from_penpath(
-                                            PenPath::new_w_segments(next_start, next_split_iter),
+                                            brushstroke.path.subpath(next_split),
                                             brushstroke.style.clone(),
                                         )),
                                         chrono_comp.layer,
                                     ));
                                 }
 
-                                let first_split = &brushstroke.path.segments[..first_hit];
-                                // Modify the original stroke at the end.
-                                // We keep the start, so we only need at least one segment
-                                if !first_split.is_empty() {
-                                    brushstroke.replace_path(PenPath::new_w_segments(
-                                        brushstroke.path.start,
-                                        first_split.to_vec(),
-                                    ));
+                                if first_hit > 0 {
+                                    brushstroke
+                                        .replace_path(brushstroke.path.subpath(0..first_hit));
                                 } else {
                                     trash_current_stroke = true;
                                 }

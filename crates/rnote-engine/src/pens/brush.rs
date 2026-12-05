@@ -8,6 +8,7 @@ use crate::strokes::BrushStroke;
 use crate::strokes::Stroke;
 use crate::{DrawableOnDoc, WidgetFlags};
 use p2d::bounding_volume::{Aabb, BoundingVolume};
+use p2d::math::Vector2;
 use piet::RenderContext;
 use rnote_compose::Constraints;
 use rnote_compose::Style;
@@ -18,7 +19,11 @@ use rnote_compose::builders::{
 use rnote_compose::eventresult::{EventPropagation, EventResult};
 use rnote_compose::penevent::{PenEvent, PenProgress};
 use rnote_compose::penpath::{Element, Segment};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+#[path = "../../../../tests/classroom/brush_end_taper.rs"]
+mod tests;
 
 #[derive(Debug)]
 enum BrushState {
@@ -27,7 +32,49 @@ enum BrushState {
         path_builder: Box<dyn Buildable<Emit = Segment>>,
         current_stroke_key: StrokeKey,
         preview_style: Style,
+        motion: EndingMotion,
     },
+}
+
+#[derive(Debug)]
+struct EndingMotion {
+    position: Vector2,
+    time: Instant,
+    speed: f64,
+}
+
+impl EndingMotion {
+    fn track(&mut self, position: Vector2, now: Instant) {
+        // Coalesced events can share a timestamp. Measure through to the next valid sample.
+        let Some(elapsed) = now
+            .checked_duration_since(self.time)
+            .filter(|elapsed| *elapsed >= Duration::from_millis(2))
+        else {
+            return;
+        };
+        let elapsed = elapsed.as_secs_f64();
+        let speed = position.distance(self.position) / elapsed;
+        let blend = (elapsed / 0.024).min(1.);
+        self.speed += (speed - self.speed) * blend;
+        self.position = position;
+        self.time = now;
+    }
+
+    /// Map recent pen speed in screen coordinates to the taper at lift-off.
+    fn taper_strength(&mut self, position: Vector2, now: Instant, zoom: f64) -> f64 {
+        const PAUSE: Duration = Duration::from_millis(80);
+        const START_SPEED: f64 = 150.;
+        const FULL_SPEED: f64 = 950.;
+        if now.saturating_duration_since(self.time) >= PAUSE {
+            return 0.;
+        }
+        if position != self.position {
+            self.track(position, now);
+        }
+        let pause = now.saturating_duration_since(self.time).as_secs_f64();
+        let speed = self.speed * zoom * (1. - pause / PAUSE.as_secs_f64());
+        ((speed - START_SPEED) / (FULL_SPEED - START_SPEED)).clamp(0., 1.)
+    }
 }
 
 #[derive(Debug)]
@@ -111,6 +158,11 @@ impl PenBehaviour for Brush {
                         ),
                         current_stroke_key,
                         preview_style,
+                        motion: EndingMotion {
+                            position: element.pos,
+                            time: now,
+                            speed: 0.,
+                        },
                     };
 
                     EventResult {
@@ -176,10 +228,24 @@ impl PenBehaviour for Brush {
                 BrushState::Drawing {
                     path_builder,
                     current_stroke_key,
+                    motion,
                     ..
                 },
                 pen_event,
             ) => {
+                let taper = match &pen_event {
+                    PenEvent::Down { element, .. } => {
+                        motion.track(element.pos, now);
+                        0.
+                    }
+                    PenEvent::Up { element, .. }
+                        if engine_view.config.pens_config.brush_config.style
+                            == BrushStyle::Solid =>
+                    {
+                        motion.taper_strength(element.pos, now, engine_view.camera.total_zoom())
+                    }
+                    _ => 0.,
+                };
                 let builder_result =
                     path_builder.handle_event(pen_event, now, Constraints::default());
                 let handled = builder_result.handled;
@@ -237,6 +303,12 @@ impl PenBehaviour for Brush {
                                 .pens_config
                                 .brush_config
                                 .style_for_current_options();
+                            if taper > 0. {
+                                let zoom = engine_view.camera.total_zoom();
+                                let length = (brushstroke.style.stroke_width() * 3.)
+                                    .clamp(6. / zoom, 48. / zoom);
+                                brushstroke.path.taper_end(length, 1. - taper);
+                            }
                         }
 
                         // Finish up the last stroke

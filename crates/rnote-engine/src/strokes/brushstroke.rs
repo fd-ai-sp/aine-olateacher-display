@@ -109,9 +109,8 @@ impl Content for BrushStroke {
                 Style::Smooth(options) => {
                     let mut images = Vec::with_capacity(self.path.segments.len());
 
-                    let mut prev = self.path.start;
-                    for seg in self.path.segments.iter() {
-                        let seg_path = PenPath::new_w_segments(prev, [*seg]);
+                    for index in 0..self.path.segments.len() {
+                        let seg_path = self.path.subpath(index..index + 1);
                         let image = Image::gen_with_piet(
                             |piet_cx| {
                                 seg_path.draw_composed(piet_cx, options);
@@ -126,8 +125,6 @@ impl Content for BrushStroke {
                                 error!("generating images for brushstroke failed , Err: {e:?}");
                             }
                         }
-
-                        prev = seg.end();
                     }
 
                     images
@@ -310,20 +307,9 @@ impl BrushStroke {
         let image = match &self.style {
             Style::Smooth(options) => {
                 let path_len = self.path.segments.len();
-
-                let start_el = self
+                let range_path = self
                     .path
-                    .segments
-                    .get(path_len.saturating_sub(n_last_segments).saturating_sub(1))
-                    .map(|s| s.end())
-                    .unwrap_or(self.path.start);
-
-                let range_path = PenPath::new_w_segments(
-                    start_el,
-                    self.path.segments[path_len.saturating_sub(n_last_segments)..]
-                        .iter()
-                        .copied(),
-                );
+                    .subpath(path_len.saturating_sub(n_last_segments)..path_len);
 
                 let image = Image::gen_with_piet(
                     |piet_cx| {

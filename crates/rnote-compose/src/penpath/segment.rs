@@ -1,7 +1,7 @@
 // Imports
 use super::Element;
 use crate::Transformable;
-use crate::ext::DPose2Ext;
+use crate::ext::{DPose2Ext, Vector2Ext};
 use p2d::glamx::prelude::DPose2;
 use p2d::math::Vector2;
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,23 @@ impl Transformable for Segment {
 }
 
 impl Segment {
+    pub(super) fn to_kurbo_segment(self, start: Vector2) -> kurbo::PathSeg {
+        let start = start.to_kurbo_point();
+        let end = self.end().pos.to_kurbo_point();
+        match self {
+            Self::LineTo { .. } => kurbo::PathSeg::Line(kurbo::Line::new(start, end)),
+            Self::QuadBezTo { cp, .. } => {
+                kurbo::PathSeg::Quad(kurbo::QuadBez::new(start, cp.to_kurbo_point(), end))
+            }
+            Self::CubBezTo { cp1, cp2, .. } => kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+                start,
+                cp1.to_kurbo_point(),
+                cp2.to_kurbo_point(),
+                end,
+            )),
+        }
+    }
+
     /// The end element of a segment.
     ///
     /// All segment variants have an end element.
