@@ -1,5 +1,116 @@
 use super::*;
 
+pub(in crate::pens::selector) fn reported_irregular_contour() -> Vec<Point> {
+    // Trace the report's centerline. The pen ends just short of its starting point.
+    vec![
+        [271., 45.],
+        [246., 56.],
+        [210., 74.],
+        [169., 95.],
+        [127., 116.],
+        [103., 128.],
+        [86., 138.],
+        [82., 146.],
+        [84., 155.],
+        [96., 172.],
+        [115., 187.],
+        [143., 202.],
+        [172., 213.],
+        [225., 229.],
+        [278., 242.],
+        [330., 254.],
+        [388., 265.],
+        [444., 274.],
+        [501., 281.],
+        [554., 285.],
+        [570., 285.],
+        [576., 282.],
+        [577., 276.],
+        [573., 246.],
+        [565., 215.],
+        [553., 193.],
+        [532., 173.],
+        [509., 154.],
+        [485., 139.],
+        [463., 128.],
+        [452., 125.],
+        [443., 128.],
+        [437., 136.],
+        [427., 153.],
+        [417., 169.],
+        [407., 183.],
+        [399., 187.],
+        [392., 184.],
+        [381., 172.],
+        [365., 153.],
+        [352., 132.],
+        [343., 111.],
+        [338., 91.],
+        [336., 70.],
+        [337., 29.],
+        [332., 30.],
+        [313., 41.],
+        [290., 48.],
+        [276., 51.],
+        [267., 53.],
+    ]
+}
+
+#[test]
+fn a_closed_ink_outline_with_curved_sides_and_a_notch_offers_a_conversion() {
+    use kurbo::{ParamCurve, PathEl, PathSeg};
+
+    let fit = recognize_ink(&[reported_irregular_contour()]);
+    let Fit::Candidates(choices) = &fit else {
+        panic!("the single outline should offer a conversion: {fit:?}");
+    };
+    let [Figure::Contour(path)] = choices.as_slice() else {
+        panic!("expected a single contour: {choices:?}");
+    };
+    assert!(matches!(path.elements().last(), Some(PathEl::ClosePath)));
+    assert!(path.segments().any(|segment| {
+        let PathSeg::Line(line) = segment else {
+            return false;
+        };
+        let (start, end) = ([line.p0.x, line.p0.y], [line.p1.x, line.p1.y]);
+        distance(start, end) > 130. && distance_to_segment([169., 95.], start, end) < 5.
+    }));
+    assert!(
+        path.segments()
+            .any(|segment| matches!(segment, PathSeg::Cubic(_)))
+    );
+    for (feature, tolerance) in [
+        ([399., 187.], 10.),
+        ([330., 254.], 10.),
+        ([337., 29.], 10.),
+        ([82., 146.], 10.),
+        ([452., 125.], 3.5), // Keep the rounded rim above the notch.
+    ] {
+        assert!(
+            path.segments().any(|segment| (0..=60).any(|i| {
+                let p = segment.eval(f64::from(i) / 60.);
+                distance([p.x, p.y], feature) < tolerance
+            })),
+            "{feature:?} should remain close to the contour: {path:?}"
+        );
+    }
+}
+
+#[test]
+fn pen_lifts_in_one_irregular_perimeter_still_produce_a_single_outline() {
+    let trace = reported_irregular_contour();
+    let runs = [
+        trace[..=22].to_vec(),
+        trace[44..].to_vec(),
+        trace[22..=44].iter().rev().copied().collect(),
+    ];
+    assert!(matches!(
+        recognize_ink(&runs),
+        Fit::Candidates(choices) if matches!(choices.as_slice(), [Figure::Contour(_)])
+    ));
+    assert!(matches!(recognize_ink(&runs[..2]), Fit::None));
+}
+
 #[test]
 fn the_crossed_funnel_with_unequal_openings_fits_ink_and_worksheet_pixels() {
     // Centerline traced from the reported board, including the bowed diagonals.

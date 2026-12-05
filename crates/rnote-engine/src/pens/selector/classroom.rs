@@ -8,7 +8,7 @@ use crate::{
     engine::EngineViewMut,
     pens::Pen,
     store::StrokeKey,
-    strokes::{BitmapImage, ShapeStroke, Stroke},
+    strokes::{BitmapImage, ShapeStroke, Stroke, VectorImage, resize::ImageSizeOption},
 };
 use p2d::{
     bounding_volume::{Aabb, BoundingSphere, BoundingVolume},
@@ -362,6 +362,24 @@ fn commit(
     camera: &Camera,
     flags: &mut WidgetFlags,
 ) -> anyhow::Result<Vec<StrokeKey>> {
+    let strokes = figure_strokes(figure, style)?;
+    store.set_trashed_keys(originals, true);
+    let keys = strokes
+        .into_iter()
+        .map(|stroke| {
+            let key = store.insert_stroke(stroke, None);
+            store.set_selected(key, true);
+            store.regenerate_rendering_for_stroke(key, camera.viewport(), camera.image_scale());
+            key
+        })
+        .collect();
+    *flags |= store.record(Instant::now());
+    flags.store_modified = true;
+    flags.deselect_color_setters = true;
+    Ok(keys)
+}
+
+fn figure_strokes(figure: Figure, style: &Style) -> anyhow::Result<Vec<Stroke>> {
     let (kind, pts, angle, variant) = match figure {
         Figure::School { kind, pts, variant } => (kind, pts, 0., variant),
         Figure::Line(v) => ("line", v.to_vec(), 0., 0),
@@ -377,26 +395,48 @@ fn commit(
             angle,
             0,
         ),
+        Figure::Contour(path) => {
+            return Ok(vec![Stroke::VectorImage(contour_image(&path, style)?)]);
+        }
     };
     let pts: Vec<_> = pts.into_iter().map(Vector2::from_array).collect();
-    let shapes = crate::classroom_document::component_shapes(kind, &pts, angle, variant)?;
-    store.set_trashed_keys(originals, true);
-    let keys = shapes
-        .into_iter()
-        .map(|shape| {
-            let key = store.insert_stroke(
-                Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())),
-                None,
-            );
-            store.set_selected(key, true);
-            store.regenerate_rendering_for_stroke(key, camera.viewport(), camera.image_scale());
-            key
-        })
-        .collect();
-    *flags |= store.record(Instant::now());
-    flags.store_modified = true;
-    flags.deselect_color_setters = true;
-    Ok(keys)
+    Ok(
+        crate::classroom_document::component_shapes(kind, &pts, angle, variant)?
+            .into_iter()
+            .map(|shape| Stroke::ShapeStroke(ShapeStroke::new(shape, style.clone())))
+            .collect(),
+    )
+}
+
+/// A single vector path keeps the connected outline together after a board is saved.
+fn contour_image(path: &kurbo::BezPath, style: &Style) -> anyhow::Result<VectorImage> {
+    use kurbo::Shape as _;
+
+    let width = style.stroke_width();
+    let bounds = path.bounding_box().inflate(width, width);
+    let color = style
+        .stroke_color()
+        .unwrap_or(rnote_compose::Color::TRANSPARENT);
+    let svg = svg::Document::new()
+        .set("width", bounds.width())
+        .set("height", bounds.height())
+        .set(
+            "viewBox",
+            (bounds.x0, bounds.y0, bounds.width(), bounds.height()),
+        )
+        .add(
+            svg::node::element::Path::new()
+                .set("d", path.to_svg())
+                .set("fill", "none")
+                .set("stroke", color.to_css_color_attr())
+                .set("stroke-width", width)
+                .set("stroke-linejoin", "round"),
+        );
+    VectorImage::from_svg_str(
+        &svg.to_string(),
+        Vector2::new(bounds.x0, bounds.y0),
+        ImageSizeOption::RespectOriginalSize,
+    )
 }
 
 /// Existing native shapes use the same handles after a save and reopen.
@@ -788,6 +828,64 @@ mod tests {
         ));
         let _ = engine.undo(Instant::now());
         assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn applying_an_irregular_outline_preserves_the_pen_style_and_reopens_as_one_vector() {
+        use crate::{Drawable, Image};
+        use rnote_compose::{Color, shapes::Shapeable, style::smooth::SmoothOptions};
+
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let points = geometry_fit::tests::reported_irregular_contour();
+        let path = PenPath::try_from_elements(points.into_iter().map(|point| {
+            Element::new(Vector2::from_array(point) * 0.28 + Vector2::splat(12.), 0.6)
+        }))
+        .unwrap();
+        let style = Style::Smooth(SmoothOptions {
+            stroke_color: Some(Color::new(0.18, 0.33, 0.62, 0.72)),
+            stroke_width: 4.,
+            ..Default::default()
+        });
+        let ink = engine.store.insert_stroke(
+            Stroke::BrushStroke(BrushStroke::from_penpath(path, style)),
+            None,
+        );
+        let _ = engine.record(Instant::now());
+
+        assert!(select_figure(&mut engine, frame()).is_empty());
+        let choices = engine.take_classroom_geometry_choices().unwrap();
+        assert!(matches!(choices.figures(), [Figure::Contour(_)]));
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+        let _ = engine.apply_classroom_geometry_choice(choices, 0).unwrap();
+        let keys = engine.store.stroke_keys_as_rendered();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(engine.store.selection_keys_as_rendered(), keys);
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+        let _ = engine.redo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), keys);
+
+        let data = block_on(engine.save_as_rnote_bytes("规整轮廓.rnote".into()))
+            .unwrap()
+            .unwrap();
+        let mut reopened = Engine::default();
+        let _ =
+            reopened.load_snapshot(block_on(EngineSnapshot::load_from_rnote_bytes(data)).unwrap());
+        let keys = reopened.store.stroke_keys_as_rendered();
+        assert_eq!(keys.len(), 1);
+        let Some(Stroke::VectorImage(outline)) = reopened.store.get_stroke_ref(keys[0]) else {
+            panic!("the fitted outline must reopen as a single vector stroke");
+        };
+        let raster = Image::gen_with_piet(|cx| outline.draw(cx, 1.), outline.bounds(), 1.).unwrap();
+        let mut pixels = raster.data.as_ref().chunks_exact(4);
+        assert!(
+            pixels
+                .clone()
+                .any(|p| p[3] >= 170 && p[3] <= 188 && p[2] > p[1])
+        );
+        assert!(pixels.all(|p| p[3] <= 188));
     }
 
     #[test]

@@ -695,7 +695,7 @@ fn two_leg_angle(points: &[Point], hull: &[Point], scale: f64) -> Option<Figure>
     None
 }
 
-fn simplify_chain(points: &[Point], tolerance: f64, out: &mut Vec<Point>) {
+pub(super) fn simplify_chain(points: &[Point], tolerance: f64, out: &mut Vec<Point>) {
     let a = points[0];
     let b = points[points.len() - 1];
     let mut far = 0;
@@ -738,7 +738,7 @@ fn concave_from(points: &[Point], scale: f64, center: Point) -> Option<Figure> {
     fit_concave_ring(points, scale, ring)
 }
 
-fn intersecting_sides(a: Point, b: Point, c: Point, d: Point) -> bool {
+pub(super) fn intersecting_sides(a: Point, b: Point, c: Point, d: Point) -> bool {
     (0..2).all(|i| a[i].min(b[i]) <= c[i].max(d[i]) && c[i].min(d[i]) <= a[i].max(b[i]))
         && cross(a, b, c) * cross(a, b, d) <= 0.
         && cross(c, d, a) * cross(c, d, b) <= 0.

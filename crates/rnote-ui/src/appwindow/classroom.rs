@@ -601,6 +601,7 @@ fn figure_name(figure: &Figure) -> &str {
         Figure::Oval { radii, .. } if radii[0] == radii[1] => "圆",
         Figure::Oval { .. } => "椭圆",
         Figure::School { kind, .. } => school::get(kind).map_or(kind, |template| template.name),
+        Figure::Contour(_) => "规整轮廓",
     }
 }
 

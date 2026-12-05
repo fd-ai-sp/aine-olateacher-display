@@ -2,6 +2,8 @@
 use std::ops::Range;
 
 pub type Point = [f64; 2];
+#[path = "outline_fit.rs"]
+mod outline_fit;
 #[path = "school_figures.rs"]
 pub mod school;
 #[path = "school_match.rs"]
@@ -22,6 +24,7 @@ pub enum Figure {
         radii: Point,
         angle: f64,
     },
+    Contour(kurbo::BezPath),
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -295,6 +298,11 @@ pub(crate) fn recognize_ink_selection(strokes: &[Vec<Point>]) -> (Fit, Option<Ve
         && let Some((figure, perimeter)) = outline_with_inner_lines(&samples, Some(&runs), &result)
     {
         return (Fit::Certain(figure), Some(perimeter));
+    }
+    if matches!(result, Fit::None)
+        && let Some(figure) = outline_fit::regularize(&samples, &runs, scale)
+    {
+        return (Fit::Candidates(vec![figure]), None);
     }
     (result, None)
 }
@@ -808,4 +816,4 @@ fn simple_outline(
 
 #[cfg(test)]
 #[path = "geometry_fit_tests.rs"]
-mod tests;
+pub(super) mod tests;
