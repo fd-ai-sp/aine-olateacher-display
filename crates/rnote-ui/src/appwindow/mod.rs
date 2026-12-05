@@ -264,6 +264,20 @@ impl RnAppWindow {
         self.imp().overlays.get()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn show_classroom_clipboard(
+        &self,
+        canvas: &RnCanvas,
+        position: gtk4::graphene::Point,
+    ) {
+        if let Some(chrome) = classroom::chrome(self)
+            && let Some(position) =
+                canvas.compute_point(&self.overlays().toolbar_overlay(), &position)
+        {
+            chrome.show_clipboard_menu(position);
+        }
+    }
+
     /// Must be called after application is associated with the window else the init will panic
     pub(crate) fn init(&self, add_initial_tab: bool) {
         let imp = self.imp();
@@ -297,7 +311,11 @@ impl RnAppWindow {
         }
 
         #[cfg(windows)]
-        classroom::setup_document_defaults(self);
+        {
+            // A classroom board accepts touch input even with settings from an older build.
+            self.set_touch_drawing(true);
+            classroom::setup_document_defaults(self);
+        }
 
         // An initial tab (canvas).
         if add_initial_tab {

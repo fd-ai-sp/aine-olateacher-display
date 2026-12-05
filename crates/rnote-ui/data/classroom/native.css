@@ -99,7 +99,8 @@
   color: white;
   background: @ola-teal;
 }
-.ola-dock button.ola-fit { background: #e7f3e9; color: @ola-teal; }
+.ola-dock button.ola-fit { background: #e7f3e9; color: @ola-teal; padding: 0 7px; }
+.ola-fit-caption { font-size: 13px; font-weight: 650; }
 .ola-dock button.ola-fit:active { background: #dceee3; }
 .ola-dock button.ola-fit.suggested-action:active { background: @ola-teal; }
 .ola-dock separator {
@@ -140,7 +141,7 @@
 .ola-candidate-sheet > label { color: #3d5143; font-size: 14px; font-weight: 650; }
 .ola-candidates button {
   padding: 0 12px;
-  min-height: 40px;
+  min-height: 46px;
   border-radius: 8px;
   font-size: 15px;
   font-weight: 650;
@@ -166,12 +167,12 @@
   font-size: 14px;
 }
 .ola-mini-pop .ola-tool-tile:checked { background: #e0f1e5; color: @ola-teal; }
-.ola-mini-pop .ola-palette-color { min-height: 37px; min-width: 33px; border-radius: 8px; padding: 0; }
+.ola-mini-pop .ola-palette-color { min-height: 46px; min-width: 46px; border-radius: 8px; padding: 0; }
 
 .ola-muted { color: @ola-muted; font-size: 14px; }
 .ola-drawer-heading { margin: 0 2px; }
 .ola-panel-title { font-size: 19px; font-weight: 750; }
-.ola-drawer-heading button.ola-icon-button { min-width: 42px; min-height: 42px; border-radius: 10px; padding: 0; }
+.ola-drawer-heading button.ola-icon-button { min-width: 46px; min-height: 46px; border-radius: 10px; padding: 0; }
 .ola-large-screen .ola-drawer-heading button.ola-icon-button { min-width: 48px; min-height: 48px; }
 .ola-catalog { min-width: 342px; }
 .ola-large-screen .ola-catalog { min-width: 362px; }
@@ -407,8 +408,8 @@
 
 .ola-dock.compact { margin: 0 4px 8px; padding: 4px; border-radius: 14px; }
 .ola-dock.compact button.ola-tool, .ola-dock.compact button.ola-ink-button {
-  min-width: 42px;
-  min-height: 42px;
+  min-width: 46px;
+  min-height: 46px;
 }
 .ola-dock.compact separator { margin-left: 0; margin-right: 0; }
 .ola-mini-pop .ola-tool-tile, .ola-mini-pop .ola-menu-key,
@@ -420,15 +421,15 @@
   background: #e0f1e5;
   border-color: transparent;
 }
-.ola-mini-pop .ola-menu-key { min-width: 32px; min-height: 35px; padding: 0 5px; border-radius: 7px; }
+.ola-mini-pop .ola-menu-key { min-width: 46px; min-height: 46px; padding: 0 5px; border-radius: 7px; }
 .ola-mini-pop .ola-menu-rule { border-top: 1px solid @ola-line; padding-top: 4px; }
 .ola-mini-pop .ola-menu-link {
-  min-height: 36px;
+  min-height: 46px;
   padding: 0 7px;
   border-top-color: @ola-line;
   border-radius: 0;
 }
-.ola-mini-pop .ola-menu-back { min-height: 32px; padding: 0 5px; border-radius: 6px; }
+.ola-mini-pop .ola-menu-back { min-height: 46px; padding: 0 5px; border-radius: 6px; }
 .ola-mini-pop .ola-popup-caption { font-weight: 700; margin: 2px 5px; }
 .ola-mini-pop .ola-width-value { font-size: 11px; font-weight: 600; padding-bottom: 2px; }
 .ola-mini-pop .ola-tool-setting { min-height: 38px; }

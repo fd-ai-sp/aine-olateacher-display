@@ -26,7 +26,6 @@ const FRAME_COLOR: Color = Color::rgb8(0x2e, 0x8d, 0x72);
 const HANDLE_COLOR: Color = Color::rgb8(0x11, 0x70, 0x56);
 const HANDLE_FILL: Color = Color::rgb8(0xff, 0xfe, 0xf8);
 pub(super) const HANDLE_HIT_RADIUS: f64 = 24.;
-pub(super) const GROUP_HANDLE_HIT_RADIUS: f64 = 10.;
 const ROTATE_OFFSET: f64 = 28.;
 pub(super) const ROTATE_DRAW_EXTENT: f64 = ROTATE_OFFSET + 12.;
 
@@ -81,6 +80,21 @@ pub(super) fn group_handles(bounds: Aabb) -> [(ResizeCorner, Vector2); 4] {
     ]
 }
 
+pub(super) fn group_handle_at(bounds: Aabb, point: Vector2, zoom: f64) -> Option<ResizeCorner> {
+    // Keep the middle of a small object draggable when the corner hot zones overlap.
+    let radius = if bounds.contains_local_point(point) {
+        (HANDLE_HIT_RADIUS / zoom).min(bounds.extents().min_element() * 0.5)
+    } else {
+        HANDLE_HIT_RADIUS / zoom
+    };
+    group_handles(bounds)
+        .into_iter()
+        .map(|(corner, position)| (corner, position.distance(point)))
+        .filter(|&(_, distance)| distance <= radius)
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(corner, _)| corner)
+}
+
 pub(super) fn draw_shape_selection(
     cx: &mut impl RenderContext,
     bounds: Aabb,
@@ -98,7 +112,7 @@ pub(super) fn draw_shape_selection(
     };
     if vertices.is_empty() {
         for (_, pos) in group_handles(bounds) {
-            draw_handle(pos, 5., 2.);
+            draw_handle(pos, 7., 2.);
         }
     } else {
         for &vertex in vertices {

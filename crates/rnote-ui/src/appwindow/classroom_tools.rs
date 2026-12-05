@@ -41,6 +41,7 @@ pub(super) enum Page {
     Emoji,
     Assist,
     SpaceOptions,
+    Clipboard,
 }
 
 const INKS: &[(&str, &str)] = &[
@@ -80,6 +81,7 @@ pub(super) struct DockMenus {
     body: gtk::Box,
     tip: gtk::DrawingArea,
     tip_x: Cell<f64>,
+    touch_anchor: Cell<Option<gtk::graphene::Point>>,
     connected: Cell<bool>,
     drive_count: Cell<usize>,
 }
@@ -139,6 +141,7 @@ impl DockMenus {
             body,
             tip,
             tip_x: Cell::new(0.),
+            touch_anchor: Cell::new(None),
             connected: Cell::new(false),
             drive_count: Cell::new(0),
         });
@@ -152,19 +155,21 @@ impl DockMenus {
             let (Some(menus), Some(window)) = (weak.upgrade(), parent.upgrade()) else {
                 return;
             };
-            let Some(owner) = menus.owner.upgrade().filter(|_| menus.popup.is_visible()) else {
-                return;
-            };
-            if AdwApplicationWindowExt::visible_dialog(&window).is_some() {
+            if !menus.popup.is_visible()
+                || AdwApplicationWindowExt::visible_dialog(&window).is_some()
+            {
                 return;
             }
+            let owner = menus.owner.upgrade();
             let keep = window
                 .pick(x, y, gtk::PickFlags::DEFAULT)
                 .is_some_and(|widget| {
-                    widget == *owner.upcast_ref::<gtk::Widget>()
-                        || widget.is_ancestor(&owner)
-                        || widget == *menus.popup.upcast_ref::<gtk::Widget>()
+                    widget == *menus.popup.upcast_ref::<gtk::Widget>()
                         || widget.is_ancestor(&menus.popup)
+                        || owner.as_ref().is_some_and(|owner| {
+                            widget == *owner.upcast_ref::<gtk::Widget>()
+                                || widget.is_ancestor(owner)
+                        })
                 });
             if !keep {
                 menus.close(false);
@@ -215,13 +220,26 @@ impl DockMenus {
             if child != menus.popup.upcast_ref::<gtk::Widget>() {
                 return None;
             }
-            let anchor = menus.owner.upgrade()?.compute_bounds(overlay)?;
             let edge = 7;
             let available_width = (overlay.width() - 2 * edge).max(1);
             let width = child
                 .measure(gtk::Orientation::Horizontal, -1)
                 .1
                 .min(available_width);
+            if let Some(point) = menus.touch_anchor.get() {
+                let height = child
+                    .measure(gtk::Orientation::Vertical, width)
+                    .1
+                    .min((overlay.height() - 2 * edge).max(1));
+                let x = (point.x().round() as i32 - width / 2)
+                    .clamp(edge, (overlay.width() - width - edge).max(edge));
+                let touch_y = point.y().round() as i32;
+                let above = touch_y - height - 12;
+                let y = (if above >= edge { above } else { touch_y + 12 })
+                    .clamp(edge, (overlay.height() - height - edge).max(edge));
+                return Some(gdk::Rectangle::new(x, y, width, height));
+            }
+            let anchor = menus.owner.upgrade()?.compute_bounds(overlay)?;
             let bottom = anchor.y().round() as i32;
             let height = child
                 .measure(gtk::Orientation::Vertical, width)
@@ -278,6 +296,16 @@ impl DockMenus {
         }
     }
 
+    pub(super) fn open_clipboard(self: &Rc<Self>, position: gtk::graphene::Point) {
+        self.close(false);
+        self.touch_anchor.set(Some(position));
+        self.tip.set_visible(false);
+        self.contents.set_visible_child_name("tools");
+        self.show(Page::Clipboard);
+        self.popup.set_visible(true);
+        self.popup.queue_allocate();
+    }
+
     pub(super) fn open_resource(&self, panel: ResourcePanel, body: &gtk::Box) -> bool {
         let Some(anchor) = self.more.upgrade() else {
             return false;
@@ -320,8 +348,15 @@ impl DockMenus {
     }
 
     fn close(&self, focus: bool) {
-        if focus && let Some(owner) = self.owner.upgrade() {
-            owner.grab_focus();
+        let touch_menu_was_open = self.touch_anchor.take().is_some();
+        if focus {
+            if let Some(owner) = self.owner.upgrade() {
+                owner.grab_focus();
+            } else if touch_menu_was_open
+                && let Some(canvas) = self.window.upgrade().and_then(|w| w.active_tab_canvas())
+            {
+                canvas.grab_focus();
+            }
         }
         self.owner.set(None::<&gtk::Button>);
         // Detach the current resource view to release its UI and pending actions.
@@ -334,6 +369,7 @@ impl DockMenus {
             self.contents.remove(&resource);
         }
         self.popup.set_visible(false);
+        self.tip.set_visible(true);
     }
 
     fn show(self: &Rc<Self>, page: Page) {
@@ -357,6 +393,7 @@ impl DockMenus {
             Page::Emoji => self.emoji(),
             Page::Assist => self.assist(&window),
             Page::SpaceOptions => self.space_options(&window),
+            Page::Clipboard => self.clipboard(&window),
         }
     }
 
@@ -895,11 +932,11 @@ impl DockMenus {
         self.body.append(&grid(
             2,
             [
-                ("保存板书", "win.save-doc"),
-                ("另存到云盘", "win.ola-save-to-cloud"),
-                ("新建板书", "win.new-doc"),
-                ("打开板书…", "win.open-doc"),
-                ("另存为…", "win.save-doc-as"),
+                ("保存板书", "save-doc"),
+                ("另存到云盘", "ola-save-to-cloud"),
+                ("新建板书", "new-doc"),
+                ("打开板书…", "open-doc"),
+                ("另存为…", "save-doc-as"),
             ]
             .into_iter()
             .enumerate()
@@ -939,19 +976,55 @@ impl DockMenus {
                     menus.show(Page::Display);
                 })
             })));
+        self.body.append(&grid(
+            3,
+            [
+                ("缩小", "zoom-out"),
+                ("重置缩放", "zoom-reset"),
+                ("放大", "zoom-in"),
+            ]
+            .into_iter()
+            .map(|(title, action)| {
+                self.option(title, "ola-menu-key", false, move |menus, window| {
+                    menus.run_window_action(window, action);
+                })
+            }),
+        ));
         self.body.append(&self.option(
             "按宽度适应",
             "ola-more-action",
             false,
             |menus, window| {
-                menus.run_window_action(window, "win.zoom-fit-width");
+                menus.run_window_action(window, "zoom-fit-width");
             },
+        ));
+    }
+
+    fn clipboard(self: &Rc<Self>, window: &RnAppWindow) {
+        let has_selection = window
+            .active_tab_canvas()
+            .is_some_and(|canvas| !canvas.engine_ref().nothing_selected());
+        self.body.append(&grid(
+            3,
+            [
+                ("复制", "clipboard-copy", has_selection),
+                ("剪切", "clipboard-cut", has_selection),
+                ("粘贴", "clipboard-paste-contextmenu", true),
+            ]
+            .into_iter()
+            .map(|(title, action, enabled)| {
+                let button = self.option(title, "ola-menu-key", false, move |menus, window| {
+                    menus.run_window_action(window, action);
+                });
+                button.set_sensitive(enabled);
+                button
+            }),
         ));
     }
 
     fn run_window_action(&self, window: &RnAppWindow, action: &str) {
         self.close(true);
-        let _ = gtk::prelude::WidgetExt::activate_action(window, action, None);
+        gio::prelude::ActionGroupExt::activate_action(window, action, None);
     }
 
     fn paper_settings(self: &Rc<Self>, window: &RnAppWindow) {

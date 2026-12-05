@@ -174,6 +174,238 @@ fn assert_no_hover_tooltips(root: &impl IsA<gtk::Widget>) {
     );
 }
 
+fn exercise_touch_input(app: &RnApp) {
+    use crate::canvas::{TouchPhase, TouchSample};
+    use adw::subclass::prelude::ObjectSubclassIsExt;
+    use p2d::bounding_volume::BoundingVolume;
+    use rnote_compose::{penevent::PenEvent, penpath::Element, shapes::Shapeable};
+    use rnote_engine::{pens::PenMode, strokes::Stroke};
+    use std::time::Instant;
+
+    // Existing classrooms can have a saved setting from before finger drawing was available.
+    app.app_settings()
+        .unwrap()
+        .set_boolean("touch-drawing", false)
+        .unwrap();
+    let window = RnAppWindow::new(app.upcast_ref());
+    window.init(true);
+    window.set_default_size(760, 600);
+    window.present();
+    wait_for(|| {
+        widgets(&window)
+            .into_iter()
+            .find(|widget| widget.has_css_class("ola-dock") && widget.has_css_class("compact"))
+    });
+    let wrapper = window.active_tab_wrapper().unwrap();
+    let canvas = wrapper.canvas();
+    let pinch = &wrapper.imp().canvas_zoom_gesture;
+    assert!(
+        canvas.touch_drawing(),
+        "the classroom canvas must accept single-touch drawing without a setup step"
+    );
+    assert_eq!(
+        pinch.propagation_phase(),
+        gtk::PropagationPhase::Capture,
+        "two-finger zoom must still reach the classroom canvas"
+    );
+
+    let check_target = |button: &gtk::Button| {
+        let bounds = wait_for(|| {
+            (button.is_mapped() && button.width() > 0 && button.height() > 0)
+                .then(|| button.compute_bounds(&window))
+                .flatten()
+        });
+        assert!(
+            bounds.width() >= 48. && bounds.height() >= 48.,
+            "touch target {:?} is {} x {}",
+            button.label(),
+            bounds.width(),
+            bounds.height(),
+        );
+    };
+    let fit = window.overlays().penpicker().geometry_button();
+    check_target(&fit);
+    assert!(widgets(&fit).into_iter().any(|widget| {
+        widget
+            .downcast::<gtk::Label>()
+            .is_ok_and(|label| label.label() == "框选转图")
+    }));
+    let ink = named(&window, "ola-ink-trigger");
+    ink.emit_clicked();
+    iterate();
+    let palette = popover(&ink);
+    check_target(&find_button(&palette, "墨黑").unwrap());
+    check_target(&find_button(&palette, "自选笔色").unwrap());
+    capture_preview(&window, "native-touch-palette.png");
+    ink.emit_clicked();
+    iterate();
+
+    let center = canvas.engine_ref().camera.viewport().center();
+    let sample = |id, phase, offset| {
+        let pos = center + offset;
+        canvas.handle_touch_sample(
+            id,
+            phase,
+            Some(TouchSample {
+                screen_position: pos,
+                element: Element::new(pos, Element::PRESSURE_DEFAULT),
+                time: Instant::now(),
+            }),
+            Default::default(),
+        );
+    };
+    let drag = |id, from: Vector2, to: Vector2| {
+        sample(id, TouchPhase::Begin, from);
+        for step in 1..=12 {
+            sample(id, TouchPhase::Update, from.lerp(to, f64::from(step) / 12.));
+        }
+        sample(id, TouchPhase::End, to);
+        iterate();
+    };
+    let stroke_count = || canvas.engine_ref().take_snapshot().stroke_components.len();
+    // Replay a pinch that begins with a little motion in the first contact.
+    sample(1, TouchPhase::Begin, Vector2::ZERO);
+    sample(1, TouchPhase::Update, Vector2::new(2., 0.));
+    assert!(canvas.reserve_touch_for_gesture());
+    sample(1, TouchPhase::End, Vector2::new(12., 0.));
+    assert_eq!(stroke_count(), 0, "a pinch must not leave a dot or stroke");
+
+    let display = || {
+        let menu = open_more(&window);
+        press(&menu, "触屏与视图");
+        menu
+    };
+    let menu = display();
+    for name in ["缩小", "重置缩放", "放大"] {
+        check_target(&find_button(&menu, name).unwrap());
+    }
+    capture_preview(&window, "native-touch-view.png");
+    press(&menu, "放大");
+    wait_for(|| (canvas.engine_ref().camera.total_zoom() > 1.).then_some(()));
+    press(&display(), "重置缩放");
+    wait_for(|| ((canvas.engine_ref().camera.total_zoom() - 1.).abs() < 1e-6).then_some(()));
+    press(&display(), "缩小");
+    wait_for(|| (canvas.engine_ref().camera.total_zoom() < 1.).then_some(()));
+    press(&display(), "重置缩放");
+    wait_for(|| ((canvas.engine_ref().camera.total_zoom() - 1.).abs() < 1e-6).then_some(()));
+
+    // A second contact during a deliberate drag cannot erase or resize the board.
+    let from = Vector2::new(-120., 95.);
+    sample(3, TouchPhase::Begin, from);
+    sample(3, TouchPhase::Update, from + Vector2::new(28., 0.));
+    assert!(!canvas.reserve_touch_for_gesture());
+    sample(4, TouchPhase::Begin, from + Vector2::new(0., 28.));
+    sample(4, TouchPhase::End, from + Vector2::new(100., 28.));
+    sample(3, TouchPhase::End, from + Vector2::new(55., 0.));
+    assert_eq!(stroke_count(), 1, "only the deliberate contact writes");
+    window.set_pen_style(PenStyle::Eraser);
+    let erase_from = from - Vector2::new(8., 0.);
+    let erase_to = from + Vector2::new(62., 0.);
+    sample(5, TouchPhase::Begin, from);
+    assert!(canvas.reserve_touch_for_gesture());
+    sample(5, TouchPhase::End, from);
+    assert_eq!(
+        stroke_count(),
+        1,
+        "starting a pinch cannot erase existing ink"
+    );
+    drag(6, erase_from, erase_to);
+    assert_eq!(stroke_count(), 0, "a single finger can erase");
+
+    let pen_drag = |from: Vector2, to: Vector2| {
+        let points = (0..=12).map(|n| PenEvent::Down {
+            element: Element::new(center + from.lerp(to, f64::from(n) / 12.), 0.6),
+            modifier_keys: Default::default(),
+        });
+        for event in points.chain(std::iter::once(PenEvent::Up {
+            element: Element::new(center + to, 0.),
+            modifier_keys: Default::default(),
+        })) {
+            let (_, flags) =
+                canvas
+                    .engine_mut()
+                    .handle_pen_event(event, Some(PenMode::Pen), Instant::now());
+            canvas.emit_handle_widget_flags(flags);
+        }
+    };
+    window.set_pen_style(PenStyle::Brush);
+    pen_drag(from, from + Vector2::new(55., 0.));
+    assert_eq!(
+        stroke_count(),
+        1,
+        "pen input writes with the selected brush"
+    );
+    window.set_pen_style(PenStyle::Eraser);
+    pen_drag(erase_from, erase_to);
+    assert_eq!(stroke_count(), 0, "pen input follows the selected eraser");
+
+    window.set_pen_style(PenStyle::Brush);
+    let left = Vector2::new(-105., 45.);
+    let top = Vector2::new(0., -95.);
+    let right = Vector2::new(105., 45.);
+    drag(7, left, top);
+    drag(8, top, right);
+    drag(9, right, left);
+    fit.emit_clicked();
+    drag(10, Vector2::new(-150., -140.), Vector2::new(150., 90.));
+    let snapshot = canvas.engine_ref().take_snapshot();
+    assert_eq!(snapshot.stroke_components.len(), 1);
+    assert!(
+        snapshot
+            .stroke_components
+            .values()
+            .any(|stroke| matches!(&**stroke, Stroke::ShapeStroke(_)))
+    );
+    assert!(!canvas.engine_ref().nothing_selected());
+
+    sample(11, TouchPhase::Begin, Vector2::new(-160., 105.));
+    wrapper
+        .imp()
+        .touch_long_press_gesture
+        .emit_by_name::<()>("pressed", &[&6_f64, &6_f64]);
+    let clipboard = wait_for(|| {
+        widgets(&window)
+            .into_iter()
+            .find(|widget| widget.widget_name() == "ola-tool-popup" && widget.is_mapped())
+    });
+    sample(11, TouchPhase::End, Vector2::new(-160., 105.));
+    assert_eq!(stroke_count(), 1, "a long press leaves the board unchanged");
+    let native = clipboard.native().unwrap();
+    assert_eq!(native.surface(), gtk::prelude::NativeExt::surface(&window));
+    for name in ["复制", "剪切", "粘贴"] {
+        check_target(&find_button(&clipboard, name).unwrap());
+    }
+    assert_no_hover_tooltips(&clipboard);
+    assert_no_hover_tooltips(&window.overlays().penpicker().toolbox());
+    capture_preview(&window, "native-touch-clipboard.png");
+
+    let group_bounds = || {
+        canvas
+            .engine_ref()
+            .take_snapshot()
+            .stroke_components
+            .values()
+            .map(|stroke| stroke.bounds())
+            .reduce(|a, b| a.merged(&b))
+            .unwrap()
+    };
+    window.set_pen_style(PenStyle::Brush);
+    drag(12, from, from + Vector2::new(55., 0.));
+    window.set_pen_style(PenStyle::Selector);
+    let flags = canvas.engine_mut().select_all_strokes();
+    canvas.emit_handle_widget_flags(flags);
+    let before = group_bounds();
+    let near_corner = before.mins - center - Vector2::new(18., 0.);
+    drag(13, near_corner, near_corner - Vector2::new(32., 25.));
+    let after = group_bounds();
+    assert!(
+        after.extents().x > before.extents().x + 20.,
+        "touching 18 px from a group corner must resize it"
+    );
+    window.close_force();
+    iterate();
+}
+
 #[test]
 fn native_dock_popups_open_switch_and_apply_tool_settings() {
     if std::env::var_os("OLA_WHITEBOARD_DATA_DIR").is_none() {
@@ -209,6 +441,10 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     }
     if std::env::var_os("OLA_TEST_NATIVE_STARTUP").is_some() {
         exercise_startup(&app);
+        return;
+    }
+    if std::env::var_os("OLA_TEST_NATIVE_TOUCH").is_some() {
+        exercise_touch_input(&app);
         return;
     }
     if std::env::var_os("OLA_TEST_NATIVE_INFINITE").is_some() {
@@ -332,7 +568,6 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         (select.clone().upcast::<gtk::Button>(), "选择"),
         (brush.clone().upcast(), "画笔"),
         (eraser.clone().upcast(), "橡皮"),
-        (picker.geometry_button(), "框选转几何图"),
         (more.clone(), "更多"),
         (picker.undo_button(), "撤销"),
         (picker.redo_button(), "重做"),
@@ -341,6 +576,10 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         assert!(button.child().unwrap().is::<gtk::Image>());
         assert!(has_accessible_label(&button, title), "missing {title}");
     }
+    assert!(has_accessible_label(
+        &picker.geometry_button(),
+        "框选转几何图"
+    ));
     assert!(ink.child().unwrap().is::<gtk::DrawingArea>());
     capture_preview(&window, "native-classroom-icon-dock.png");
 
@@ -735,10 +974,17 @@ fn exercise_grouped_more(window: &RnAppWindow) {
     capture_preview(window, "native-classroom-more-groups.png");
     press(&menu, "触屏与视图");
     assert!(find_button(&menu, "按宽度适应").is_some());
-    let brush = window.overlays().penpicker().brush_toggle();
-    assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, 56);
+    let check_brush_size = |window: &RnAppWindow, normal_width| {
+        let compact = widgets(window)
+            .into_iter()
+            .any(|widget| widget.has_css_class("ola-dock") && widget.has_css_class("compact"));
+        let brush = window.overlays().penpicker().brush_toggle();
+        let expected = if compact { 48 } else { normal_width };
+        assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, expected);
+    };
+    check_brush_size(window, 56);
     press(&menu, "56 寸");
-    assert_eq!(brush.measure(gtk::Orientation::Horizontal, -1).0, 64);
+    check_brush_size(window, 64);
     capture_preview(window, "native-classroom-more-display.png");
 
     let app = window.app();
@@ -749,15 +995,13 @@ fn exercise_grouped_more(window: &RnAppWindow) {
     restored.set_default_size(1250, 760);
     restored.present();
     iterate();
-    assert_eq!(
+    assert!(
         restored
             .overlays()
-            .penpicker()
-            .brush_toggle()
-            .measure(gtk::Orientation::Horizontal, -1)
-            .0,
-        64
+            .toolbar_overlay()
+            .has_css_class("ola-large-screen")
     );
+    check_brush_size(&restored, 64);
     restored.close();
     iterate();
 }
@@ -2039,9 +2283,11 @@ fn exercise_geometry(window: &RnAppWindow) {
                 modifier_keys: Default::default(),
             },
         ] {
-            let (_, flags) = canvas
-                .engine_mut()
-                .handle_pen_event(event, None, Instant::now());
+            let (_, flags) = canvas.engine_mut().handle_pen_event(
+                event,
+                Some(rnote_engine::pens::PenMode::Pen),
+                Instant::now(),
+            );
             canvas.emit_handle_widget_flags(flags);
         }
         iterate();

@@ -125,6 +125,11 @@ mod imp {
             let touch_long_press_gesture = GestureLongPress::builder()
                 .name("touch_long_press_gesture")
                 .touch_only(true)
+                .propagation_phase(if cfg!(windows) {
+                    PropagationPhase::Capture
+                } else {
+                    PropagationPhase::Bubble
+                })
                 .build();
 
             Self {
@@ -208,7 +213,7 @@ mod imp {
                     #[weak(rename_to=canvaswrapper)]
                     obj,
                     move |_canvas, _pspec| {
-                        // Disable the zoom gesture and kinetic scrolling when touch drawing is enabled.
+                        // Keep one-touch scrolling out of the way of ink.
                         canvaswrapper.imp().canvas_kinetic_scrolling_update();
                         canvaswrapper.imp().canvas_zoom_gesture_update();
                     }
@@ -297,7 +302,7 @@ mod imp {
 
     impl RnCanvasWrapper {
         fn canvas_zoom_gesture_update(&self) {
-            if !self.block_pinch_zoom.get() && !self.canvas.touch_drawing() {
+            if !self.block_pinch_zoom.get() && (cfg!(windows) || !self.canvas.touch_drawing()) {
                 self.canvas_zoom_gesture
                     .set_propagation_phase(PropagationPhase::Capture);
             } else {
@@ -541,6 +546,11 @@ mod imp {
                     #[weak(rename_to=canvaswrapper)]
                     obj,
                     move |gesture, _| {
+                        #[cfg(windows)]
+                        if !canvaswrapper.canvas().reserve_touch_for_gesture() {
+                            gesture.set_state(EventSequenceState::Denied);
+                            return;
+                        }
                         gesture.set_state(EventSequenceState::Claimed);
 
                         // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/187
@@ -842,15 +852,38 @@ mod imp {
                 self.touch_long_press_gesture.connect_pressed(clone!(
                     #[weak(rename_to=canvaswrapper)]
                     obj,
-                    move |_gesture, x, y| {
-                        let popover = canvaswrapper.contextmenu().popover();
+                    move |gesture, x, y| {
+                        #[cfg(windows)]
+                        let canvas = canvaswrapper.canvas();
+                        #[cfg(windows)]
+                        if !canvas.reserve_touch_for_gesture() {
+                            gesture.set_state(EventSequenceState::Denied);
+                            return;
+                        }
                         canvaswrapper
                             .imp()
                             .last_contextmenu_pos
                             .set(Some(Vector2::new(x, y)));
-                        popover
-                            .set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 4, 4)));
-                        popover.popup();
+                        #[cfg(windows)]
+                        {
+                            gesture.set_state(EventSequenceState::Claimed);
+                            if let Some(window) = canvaswrapper.root().and_downcast::<RnAppWindow>()
+                            {
+                                window.show_classroom_clipboard(
+                                    &canvas,
+                                    graphene::Point::new(x as f32, y as f32),
+                                );
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = gesture;
+                            let popover = canvaswrapper.contextmenu().popover();
+                            popover.set_pointing_to(Some(&gdk::Rectangle::new(
+                                x as i32, y as i32, 4, 4,
+                            )));
+                            popover.popup();
+                        }
                     }
                 ));
             }
@@ -924,6 +957,7 @@ impl RnCanvasWrapper {
         self.imp().canvas.get()
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn contextmenu(&self) -> RnContextMenu {
         self.imp().contextmenu.get()
     }

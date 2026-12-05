@@ -137,22 +137,21 @@ impl Selector {
                                 current_rotation_angle: rotation_angle,
                             };
                         } else if vertices.is_empty()
-                            && let Some(from_corner) = classroom::group_handles(*selection_bounds)
-                                .into_iter()
-                                .find_map(|(corner, pos)| {
-                                    let hit = if cfg!(windows) {
-                                        pos.distance(element.pos)
-                                            <= classroom::GROUP_HANDLE_HIT_RADIUS / zoom
-                                    } else {
+                            && let Some(from_corner) = if cfg!(windows) {
+                                classroom::group_handle_at(*selection_bounds, element.pos, zoom)
+                            } else {
+                                classroom::group_handles(*selection_bounds)
+                                    .into_iter()
+                                    .find_map(|(corner, _)| {
                                         Self::resize_node_bounds(
                                             corner,
                                             *selection_bounds,
                                             engine_view.camera,
                                         )
                                         .contains_local_point(element.pos)
-                                    };
-                                    hit.then_some(corner)
-                                })
+                                        .then_some(corner)
+                                    })
+                            }
                         {
                             *modify_state = ModifyState::Resize {
                                 from_corner,

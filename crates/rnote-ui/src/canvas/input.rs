@@ -90,6 +90,10 @@ pub(crate) fn handle_pointer_controller_event(
             trace!("canvas event ButtonPress - gdk_button: {gdk_button}, is_stylus: {is_stylus}");
 
             if is_stylus {
+                #[cfg(windows)]
+                if gdk_button == gdk::BUTTON_PRIMARY {
+                    pen_state = PenState::Down;
+                }
                 if gdk_button == gdk::BUTTON_PRIMARY
                     || gdk_button == gdk::BUTTON_SECONDARY
                     || gdk_button == gdk::BUTTON_MIDDLE
@@ -201,7 +205,13 @@ pub(crate) fn handle_pointer_controller_event(
             // screen
             #[cfg(target_os = "windows")]
             {
-                if element.pressure > 0.0 && is_stylus {
+                if element.pressure > 0.0
+                    && is_stylus
+                    && matches!(
+                        gdk_event_type,
+                        gdk::EventType::ButtonPress | gdk::EventType::MotionNotify
+                    )
+                {
                     pen_state = PenState::Down;
                 }
             }
@@ -329,6 +339,14 @@ fn trace_gdk_event(event: &gdk::Event) {
 
 /// Returns true if input should be rejected
 pub(crate) fn reject_pointer_input(event: &gdk::Event, touch_drawing: bool) -> bool {
+    #[cfg(windows)]
+    {
+        if TouchPhase::from_event(event.event_type()).is_some() {
+            return !touch_drawing;
+        }
+        return event.is_pointer_emulated() && !event_is_stylus(event);
+    }
+    #[cfg(not(windows))]
     if touch_drawing {
         if event.device().unwrap().num_touches() > 1 {
             return true;
@@ -344,7 +362,164 @@ pub(crate) fn reject_pointer_input(event: &gdk::Event, touch_drawing: bool) -> b
             return true;
         }
     }
+    #[cfg(not(windows))]
     false
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TouchPhase {
+    Begin,
+    Update,
+    End,
+    Cancel,
+}
+
+#[cfg(windows)]
+impl TouchPhase {
+    pub(super) fn from_event(event_type: gdk::EventType) -> Option<Self> {
+        match event_type {
+            gdk::EventType::TouchBegin => Some(Self::Begin),
+            gdk::EventType::TouchUpdate => Some(Self::Update),
+            gdk::EventType::TouchEnd => Some(Self::End),
+            gdk::EventType::TouchCancel => Some(Self::Cancel),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TouchSample {
+    pub(crate) screen_position: Vector2,
+    pub(crate) element: Element,
+    pub(crate) time: Instant,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum TouchStroke {
+    #[default]
+    Idle,
+    Pending(usize, TouchSample),
+    Drawing(usize),
+}
+
+#[cfg(windows)]
+impl TouchStroke {
+    pub(super) fn is_drawing(&self) -> bool {
+        matches!(self, Self::Drawing(_))
+    }
+
+    /// Only an undecided contact can become a pinch or a long press. Ink,
+    /// erasing and geometry edits already in progress keep their first contact.
+    pub(super) fn yield_to_gesture(&mut self) -> bool {
+        if self.is_drawing() {
+            return false;
+        }
+        *self = Self::Idle;
+        true
+    }
+
+    pub(super) fn route(
+        &mut self,
+        id: usize,
+        phase: TouchPhase,
+        sample: Option<TouchSample>,
+        modifiers: HashSet<ModifierKey>,
+    ) -> [Option<(PenEvent, Instant)>; 2] {
+        let down = |sample: TouchSample| {
+            Some((
+                PenEvent::Down {
+                    element: sample.element,
+                    modifier_keys: modifiers.clone(),
+                },
+                sample.time,
+            ))
+        };
+        let finish = || {
+            Some(if let Some(sample) = sample {
+                (
+                    PenEvent::Up {
+                        element: sample.element,
+                        modifier_keys: modifiers.clone(),
+                    },
+                    sample.time,
+                )
+            } else {
+                (PenEvent::Cancel, Instant::now())
+            })
+        };
+
+        match (*self, phase, sample) {
+            (Self::Idle, TouchPhase::Begin, Some(sample)) => {
+                *self = Self::Pending(id, sample);
+            }
+            (Self::Pending(owner, start), TouchPhase::Update, Some(sample))
+                if owner == id && start.screen_position.distance(sample.screen_position) >= 5. =>
+            {
+                // Replay the original point once the drag is intentional.
+                *self = Self::Drawing(id);
+                return [down(start), down(sample)];
+            }
+            (Self::Pending(owner, start), TouchPhase::End, _) if owner == id => {
+                *self = Self::Idle;
+                // A quick tap can still draw a dot or select an existing object.
+                if sample.is_some() {
+                    return [down(start), finish()];
+                }
+            }
+            (Self::Drawing(owner), TouchPhase::Update, Some(sample)) if owner == id => {
+                return [down(sample), None];
+            }
+            (Self::Drawing(owner), TouchPhase::End, _) if owner == id => {
+                *self = Self::Idle;
+                return [finish(), None];
+            }
+            (Self::Pending(owner, _), TouchPhase::Cancel, _) if owner == id => {
+                *self = Self::Idle;
+            }
+            (Self::Drawing(owner), TouchPhase::Cancel, _) if owner == id => {
+                *self = Self::Idle;
+                return [Some((PenEvent::Cancel, Instant::now())), None];
+            }
+            _ => {}
+        }
+        [None, None]
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn handle_touch_controller_event(
+    canvas: &RnCanvas,
+    event: &gdk::Event,
+    phase: TouchPhase,
+) {
+    use glib::translate::ToGlibPtr;
+
+    let sequence = event.event_sequence();
+    let id =
+        ToGlibPtr::<*const gtk4::gdk::ffi::GdkEventSequence>::to_glib_none(&sequence).0 as usize;
+    let now = Instant::now();
+    let sample = if phase == TouchPhase::Cancel {
+        None
+    } else {
+        event.position().and_then(|(x, y)| {
+            let (element, time) =
+                retrieve_pointer_elements(canvas, now, event, BacklogPolicy::Disable)?.pop()?;
+            Some(TouchSample {
+                screen_position: Vector2::new(x, y),
+                element,
+                time,
+            })
+        })
+    };
+    canvas.handle_touch_sample(
+        id,
+        phase,
+        sample,
+        retrieve_modifier_keys(event.modifier_state()),
+    );
 }
 
 fn event_is_stylus(event: &gdk::Event) -> bool {
@@ -365,6 +540,28 @@ fn retrieve_pointer_elements(
     // else we get SIGSEGV when trying to access (TODO: report this to gtk-rs)
     let is_stylus = event_is_stylus(event);
     let event_time = event.time();
+    let pressure = if is_stylus {
+        event.axis(gdk::AxisUse::Pressure).unwrap_or_else(|| {
+            // Some display pens report contact and position only.
+            let primary_press = event
+                .downcast_ref::<gdk::ButtonEvent>()
+                .is_some_and(|button| {
+                    event.event_type() == gdk::EventType::ButtonPress
+                        && button.button() == gdk::BUTTON_PRIMARY
+                });
+            let dragging = event.event_type() == gdk::EventType::MotionNotify
+                && event
+                    .modifier_state()
+                    .contains(gdk::ModifierType::BUTTON1_MASK);
+            if primary_press || dragging {
+                Element::PRESSURE_DEFAULT
+            } else {
+                0.
+            }
+        })
+    } else {
+        Element::PRESSURE_DEFAULT
+    };
 
     let mut elements = Vec::with_capacity(1);
 
@@ -422,13 +619,13 @@ fn retrieve_pointer_elements(
                 axes[crate::utils::axis_use_idx(gdk::AxisUse::X)],
                 axes[crate::utils::axis_use_idx(gdk::AxisUse::Y)],
             ));
-            let pressure = if is_stylus {
+            let entry_pressure = if is_stylus && available_axes.contains(gdk::AxisFlags::PRESSURE) {
                 axes[crate::utils::axis_use_idx(gdk::AxisUse::Pressure)]
             } else {
-                Element::PRESSURE_DEFAULT
+                pressure
             };
 
-            entries.push((Element::new(pos, pressure), entry_time));
+            entries.push((Element::new(pos, entry_pressure), entry_time));
         }
 
         elements.extend(entries.into_iter().rev());
@@ -437,12 +634,6 @@ fn retrieve_pointer_elements(
     let pos = event
         .position()
         .map(|(x, y)| transform_pos(Vector2::new(x, y)))?;
-
-    let pressure = if is_stylus {
-        event.axis(gdk::AxisUse::Pressure).unwrap()
-    } else {
-        Element::PRESSURE_DEFAULT
-    };
 
     elements.push((Element::new(pos, pressure), now));
 

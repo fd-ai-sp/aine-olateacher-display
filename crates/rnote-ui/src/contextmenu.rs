@@ -64,6 +64,7 @@ impl RnContextMenu {
         glib::Object::new()
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn popover(&self) -> PopoverMenu {
         self.imp().popover.get()
     }

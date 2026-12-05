@@ -6,6 +6,8 @@ mod input;
 // Re-exports
 pub(crate) use canvaslayout::RnCanvasLayout;
 pub(crate) use input::reject_pointer_input;
+#[cfg(windows)]
+pub(crate) use input::{TouchPhase, TouchSample};
 
 // Imports
 use crate::boxed::WidgetFlagsBoxed;
@@ -100,6 +102,10 @@ mod imp {
         pub(super) default_save_revision: Cell<Option<u64>>,
         pub(crate) empty: Cell<bool>,
         pub(crate) touch_drawing: Cell<bool>,
+        #[cfg(windows)]
+        pub(super) touch_stroke: RefCell<input::TouchStroke>,
+        #[cfg(windows)]
+        pub(super) pointer_down: Cell<bool>,
         pub(crate) show_drawing_cursor: Cell<bool>,
         pub(crate) text_input_enabled: Cell<bool>,
 
@@ -207,6 +213,10 @@ mod imp {
                 default_save_revision: Cell::new(None),
                 empty: Cell::new(true),
                 touch_drawing: Cell::new(false),
+                #[cfg(windows)]
+                touch_stroke: RefCell::default(),
+                #[cfg(windows)]
+                pointer_down: Cell::new(false),
                 show_drawing_cursor: Cell::new(false),
                 text_input_enabled: Cell::new(false),
 
@@ -532,6 +542,28 @@ mod imp {
                 #[upgrade_or]
                 glib::Propagation::Proceed,
                 move |_, event| {
+                    #[cfg(windows)]
+                    {
+                        let imp = canvas.imp();
+                        if let Some(phase) = TouchPhase::from_event(event.event_type()) {
+                            if !canvas.touch_drawing() {
+                                return glib::Propagation::Proceed;
+                            }
+                            if !imp.pointer_down.get() {
+                                input::handle_touch_controller_event(&canvas, event, phase);
+                            }
+                            // Parent capture gestures still see these contacts for pinch zoom.
+                            return glib::Propagation::Stop;
+                        }
+                        if imp.touch_stroke.borrow().is_drawing() {
+                            return glib::Propagation::Proceed;
+                        }
+                        if event.event_type() == gdk::EventType::ButtonPress
+                            && !event.is_pointer_emulated()
+                        {
+                            imp.touch_stroke.borrow_mut().yield_to_gesture();
+                        }
+                    }
                     let (propagation, new_state, new_stylus_active) =
                         super::input::handle_pointer_controller_event(
                             &canvas,
@@ -541,6 +573,8 @@ mod imp {
                         );
                     pen_state.set(new_state);
                     stylus_active.set(new_stylus_active);
+                    #[cfg(windows)]
+                    canvas.imp().pointer_down.set(new_state == PenState::Down);
                     propagation
                 }
             ));
@@ -847,6 +881,42 @@ impl RnCanvas {
     #[allow(unused)]
     pub(crate) fn touch_drawing(&self) -> bool {
         self.property::<bool>("touch-drawing")
+    }
+
+    /// A gesture can claim touch until the first contact starts editing the board.
+    #[cfg(windows)]
+    pub(crate) fn reserve_touch_for_gesture(&self) -> bool {
+        !self.imp().pointer_down.get() && self.imp().touch_stroke.borrow_mut().yield_to_gesture()
+    }
+
+    /// Dispatch decoded touch samples to the same tools as a mouse or pen.
+    #[cfg(windows)]
+    pub(crate) fn handle_touch_sample(
+        &self,
+        id: usize,
+        phase: TouchPhase,
+        sample: Option<TouchSample>,
+        modifiers: std::collections::HashSet<rnote_compose::penevent::ModifierKey>,
+    ) {
+        let events = self
+            .imp()
+            .touch_stroke
+            .borrow_mut()
+            .route(id, phase, sample, modifiers);
+        if events.iter().all(Option::is_none) {
+            return;
+        }
+        self.grab_focus();
+        let mut flags = WidgetFlags::default();
+        for (event, time) in events.into_iter().flatten() {
+            let (_, result) = self.engine_mut().handle_pen_event(
+                event,
+                Some(rnote_engine::pens::PenMode::Pen),
+                time,
+            );
+            flags |= result;
+        }
+        self.emit_handle_widget_flags(flags);
     }
 
     #[allow(unused)]

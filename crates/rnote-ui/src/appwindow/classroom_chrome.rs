@@ -364,6 +364,10 @@ impl Chrome {
         }
     }
 
+    pub(super) fn show_clipboard_menu(&self, position: gtk::graphene::Point) {
+        self.menus.open_clipboard(position);
+    }
+
     pub(super) fn refresh_board_controls(&self, canvas: &RnCanvas) {
         let engine = canvas.engine_ref();
         let (page, pages) = classroom_document::page_counts(&engine);
@@ -733,6 +737,13 @@ fn tools(window: &RnAppWindow, overlay: &gtk::Overlay) -> (gtk::Box, Rc<DockMenu
     decorate_tool(overlay, &brush, "pen", "画笔");
     decorate_tool(overlay, &eraser, "eraser", "橡皮");
     decorate_tool(overlay, &fit, "shape", "框选转几何图");
+    let art = fit.child().unwrap();
+    fit.set_child(None::<&gtk::Widget>);
+    let fit_content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    fit_content.set_halign(gtk::Align::Center);
+    fit_content.append(&art);
+    fit_content.append(&label("框选转图", "ola-fit-caption"));
+    fit.set_child(Some(&fit_content));
     group.reorder_child_after(&selection, None::<&gtk::Widget>);
     group.reorder_child_after(&brush, Some(&selection));
     let menus = DockMenus::new(window);
