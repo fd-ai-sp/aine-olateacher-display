@@ -594,6 +594,7 @@ fn component_button(
 fn figure_name(figure: &Figure) -> &str {
     match figure {
         Figure::Line(_) => "线段",
+        Figure::DashedLine(_) => "虚线",
         Figure::Triangle(_) => "三角形",
         Figure::Rectangle(_) => "矩形",
         Figure::Oval { radii, .. } if radii[0] == radii[1] => "圆",

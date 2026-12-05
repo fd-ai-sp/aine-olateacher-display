@@ -13,6 +13,8 @@ mod school_match;
 #[derive(Clone, Debug)]
 pub enum Figure {
     Line([Point; 2]),
+    /// Collinear marks in their original stroke order, including reversed dashes.
+    DashedLine(Vec<[Point; 2]>),
     School {
         kind: &'static str,
         pts: Vec<Point>,
@@ -259,11 +261,13 @@ fn fit_ink_strokes(strokes: &[Vec<Point>], consider_short_mark: bool) -> (Fit, O
     }
     let mut ends = Vec::new();
     let mut length = 0.;
+    let mut has_subunit_mark = false;
     for stroke in strokes {
         let n: f64 = stroke.windows(2).map(|s| distance(s[0], s[1])).sum();
-        if !n.is_finite() || n < 1. {
+        if !n.is_finite() || n <= f64::EPSILON {
             return (Fit::None, None);
         }
+        has_subunit_mark |= n < 1.;
         length += n;
         ends.push((stroke[0], stroke[stroke.len() - 1]));
     }
@@ -305,6 +309,14 @@ fn fit_ink_strokes(strokes: &[Vec<Point>], consider_short_mark: bool) -> (Fit, O
         *end = *start;
     }
     let result = fit(&samples, Some((travel, &ends)));
+    if matches!(result, Fit::Certain(Figure::DashedLine(_))) {
+        return (result, None);
+    }
+    // A very short final dash can be real at high zoom. Other interpretations
+    // retain the original minimum length for each input stroke.
+    if has_subunit_mark {
+        return (Fit::None, None);
+    }
     if runs.len() > 1
         && let Some((figure, perimeter)) = outline_with_inner_lines(&samples, Some(&runs), &result)
     {
@@ -861,6 +873,74 @@ fn gap_on_drawn_side(score: &Scored, gap: (Point, Point), scale: f64) -> bool {
     })
 }
 
+/// Project each pen-down interval separately. Checking the intervals in spatial
+/// order distinguishes real gaps from a retrace or a pen lift at a shared end.
+fn dashed_line(points: &[Point], ends: &[(Point, Point)], span: f64) -> Option<Figure> {
+    use p2d::math::Vector2;
+
+    if ends.len() < 2 {
+        return None;
+    }
+    // The input has already been sampled by distance, so a slow dash cannot
+    // pull the fitted direction towards its own wobble.
+    let origin = Vector2::from_array(points[0]);
+    let center = origin
+        + points
+            .iter()
+            .map(|&p| Vector2::from_array(p) - origin)
+            .sum::<Vector2>()
+            / points.len() as f64;
+    let relative = |p| Vector2::from_array(p) - center;
+    let moment: Vector2 = points
+        .iter()
+        .map(|&p| {
+            let d = relative(p);
+            Vector2::new(d.x * d.x - d.y * d.y, 2. * d.x * d.y)
+        })
+        .sum();
+    let (y, x) = (0.5 * moment.y.atan2(moment.x)).sin_cos();
+    // Remove small hand drift from an intended horizontal or vertical guide.
+    let axis = if y.abs() < 0.045 {
+        Vector2::X
+    } else if x.abs() < 0.045 {
+        Vector2::Y
+    } else {
+        Vector2::new(x, y)
+    };
+    if points
+        .iter()
+        .any(|&p| relative(p).perp_dot(axis).abs() > 0.045 * span)
+    {
+        return None;
+    }
+    let mut intervals = Vec::with_capacity(ends.len());
+    let mut dashes = Vec::with_capacity(ends.len());
+    for &(a, b) in ends {
+        let start = relative(a).dot(axis);
+        let end = relative(b).dot(axis);
+        // Parallel cross-hatches are not dashes along the row that contains them.
+        if (end - start).abs() <= 0.75 * distance(a, b) {
+            return None;
+        }
+        intervals.push((start.min(end), start.max(end)));
+        dashes.push([start, end].map(|t| (center + t * axis).to_array()));
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut visible_gap = false;
+    for pair in intervals.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let gap = b.0 - a.1;
+        let shorter = (a.1 - a.0).min(b.1 - b.0);
+        // A short overrun can join two parts of one dash. Long shared spans
+        // are more consistent with separate parallel strokes or retracing.
+        if gap < -0.20 * shorter {
+            return None;
+        }
+        visible_gap |= gap > 0.08 * shorter;
+    }
+    visible_gap.then_some(Figure::DashedLine(dashes))
+}
+
 fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
     if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
         return Fit::None;
@@ -883,7 +963,13 @@ fn fit(points: &[Point], ink: Option<(f64, &[(Point, Point)])>) -> Fit {
     let start = farthest(hull[0]);
     let end = farthest(start);
     let endpoints = [start, end];
-    if ink.is_none_or(|(length, _)| length <= distance(start, end) * 1.22) {
+    let span = distance(start, end);
+    if ink.is_none_or(|(length, _)| length <= span * 1.22) {
+        if let Some((_, ends)) = ink
+            && let Some(dashes) = dashed_line(points, ends, span)
+        {
+            return Fit::Certain(dashes);
+        }
         let line = Scored::measure(
             Figure::Line(endpoints),
             points,

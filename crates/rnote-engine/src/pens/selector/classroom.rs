@@ -292,24 +292,39 @@ pub(super) fn convert(
     let keys = view
         .store
         .strokes_hitboxes_contained_in_aabb(area, view.camera.viewport());
-    // A second frame around an existing native figure selects its handles, including after reopen.
-    if !handles(view.store, &keys).is_empty() {
+    // Reframing editable geometry, including a row of dashes, selects it as drawn.
+    if !keys.is_empty()
+        && keys
+            .iter()
+            .all(|&key| matches!(view.store.get_stroke_ref(key), Some(Stroke::ShapeStroke(_))))
+    {
         return keys;
     }
     let mut ink = vec![];
     let mut originals = vec![];
-    for key in keys {
-        if let Some(Stroke::BrushStroke(brush)) = view.store.get_stroke_ref(key) {
-            ink.push(
-                brush
-                    .path
-                    .clone()
-                    .into_elements()
-                    .into_iter()
-                    .map(|e| e.pos.to_array())
-                    .collect(),
-            );
-            originals.push(key);
+    let mut lines = vec![];
+    let mut has_other_shape = false;
+    for &key in &keys {
+        match view.store.get_stroke_ref(key) {
+            Some(Stroke::BrushStroke(brush)) => {
+                ink.push(
+                    brush
+                        .path
+                        .clone()
+                        .into_elements()
+                        .into_iter()
+                        .map(|e| e.pos.to_array())
+                        .collect(),
+                );
+                originals.push(key);
+            }
+            Some(Stroke::ShapeStroke(shape)) => match &shape.shape {
+                Shape::Line(line) => {
+                    lines.push((key, [line.start.to_array(), line.end.to_array()]))
+                }
+                _ => has_other_shape = true,
+            },
+            _ => (),
         }
     }
     let (fit, inputs) = if originals.is_empty() {
@@ -324,7 +339,28 @@ pub(super) fn convert(
             });
         bitmap.unwrap_or_default()
     } else {
-        let (fit, outline) = geometry_fit::recognize_ink_selection(&ink);
+        let brush_count = ink.len();
+        for (key, ends) in lines {
+            ink.push(ends.to_vec());
+            originals.push(key);
+        }
+        let (mut fit, mut outline) = geometry_fit::recognize_ink_selection(&ink);
+        if ink.len() > brush_count
+            && !matches!(fit, Fit::Certain(Figure::DashedLine(_)))
+            && outline
+                .as_ref()
+                .is_none_or(|perimeter| perimeter.iter().any(|&i| i >= brush_count))
+        {
+            // Only use a previously straightened line as a guide or a dash.
+            // An unrelated native line must not change how other ink is fitted.
+            originals.truncate(brush_count);
+            (fit, outline) = geometry_fit::recognize_ink_selection(&ink[..brush_count]);
+        }
+        if has_other_shape && matches!(fit, Fit::Certain(Figure::DashedLine(_))) {
+            // Selecting a finished triangle and its altitude selects the diagram.
+            // The teacher can straighten just the altitude with a narrower frame.
+            return keys;
+        }
         let inputs = originals.clone();
         if let Some(outline) = outline {
             originals = outline.into_iter().map(|i| inputs[i]).collect();
@@ -376,7 +412,7 @@ fn commit(
     camera: &Camera,
     flags: &mut WidgetFlags,
 ) -> anyhow::Result<Vec<StrokeKey>> {
-    let strokes = figure_strokes(figure, style)?;
+    let strokes = figure_strokes(figure, style, originals, store)?;
     store.set_trashed_keys(originals, true);
     let keys = strokes
         .into_iter()
@@ -393,10 +429,33 @@ fn commit(
     Ok(keys)
 }
 
-fn figure_strokes(figure: Figure, style: &Style) -> anyhow::Result<Vec<Stroke>> {
+fn figure_strokes(
+    figure: Figure,
+    style: &Style,
+    originals: &[StrokeKey],
+    store: &StrokeStore,
+) -> anyhow::Result<Vec<Stroke>> {
     let (kind, pts, angle, variant) = match figure {
         Figure::School { kind, pts, variant } => (kind, pts, 0., variant),
         Figure::Line(v) => ("line", v.to_vec(), 0., 0),
+        Figure::DashedLine(dashes) => {
+            // Each lifted mark keeps its own pen settings, including when a
+            // teacher changes color or width partway along the guide.
+            return Ok(dashes
+                .into_iter()
+                .enumerate()
+                .map(|(i, dash)| {
+                    let style = match originals.get(i).and_then(|&key| store.get_stroke_ref(key)) {
+                        Some(Stroke::BrushStroke(brush)) => &brush.style,
+                        Some(Stroke::ShapeStroke(shape)) => &shape.style,
+                        _ => style,
+                    };
+                    let [start, end] = dash.map(Vector2::from_array);
+                    let line = Shape::Line(rnote_compose::shapes::Line::new(start, end));
+                    Stroke::ShapeStroke(ShapeStroke::new(line, style.clone()))
+                })
+                .collect());
+        }
         Figure::Rectangle(v) => ("rect", v.to_vec(), 0., 0),
         Figure::Triangle(v) => ("triangle", v.to_vec(), 0., 0),
         Figure::Oval {
@@ -592,6 +651,19 @@ mod tests {
         Aabb::new_positive(Vector2::new(8., 8.), Vector2::new(180., 160.))
     }
 
+    fn draw_ink(engine: &mut Engine, points: &[[f64; 2]], style: &Style) -> StrokeKey {
+        let path = PenPath::try_from_elements(
+            points
+                .iter()
+                .map(|&p| Element::new(Vector2::from_array(p), 0.6)),
+        )
+        .unwrap();
+        engine.store.insert_stroke(
+            Stroke::BrushStroke(BrushStroke::from_penpath(path, style.clone())),
+            None,
+        )
+    }
+
     #[cfg(windows)]
     #[test]
     fn classroom_grid_selection_draws_and_moves_the_visible_handles() {
@@ -736,6 +808,69 @@ mod tests {
     }
 
     #[test]
+    fn framing_handwritten_dashes_keeps_visible_gaps_and_each_pen_style() {
+        use rnote_compose::Color;
+
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        // Separate pen lifts, with the third dash drawn backwards and out of order.
+        let strokes = [
+            [[20., 60.], [33., 61.], [45., 60.]],
+            [[52., 61.], [68., 59.], [80., 60.]],
+            [[156., 60.], [142., 62.], [129., 61.]],
+            [[89., 60.], [103., 58.], [120., 60.]],
+        ];
+        let mut styles = Vec::new();
+        for (i, stroke) in strokes.iter().enumerate() {
+            let mut style = Style::default();
+            style.set_stroke_width(2. + i as f64);
+            style.set_stroke_color(if i == 2 { Color::RED } else { Color::BLACK });
+            draw_ink(&mut engine, stroke, &style);
+            styles.push(style);
+        }
+        let _ = engine.record(Instant::now());
+        let before = engine.store.stroke_keys_as_rendered();
+        let keys = select_figure(&mut engine, frame());
+        assert_eq!(keys.len(), 4, "four disjoint dashes must remain visible");
+        let verify = |engine: &Engine, keys: &[StrokeKey]| {
+            let mut levels = Vec::new();
+            for ((&key, original), style) in keys.iter().zip(&strokes).zip(&styles) {
+                let Some(Stroke::ShapeStroke(shape)) = engine.store.get_stroke_ref(key) else {
+                    panic!("a straightened dash should remain editable");
+                };
+                let Shape::Line(line) = &shape.shape else {
+                    panic!("expected a line segment")
+                };
+                let ends = [line.start, line.end];
+                for p in [original[0], original[2]] {
+                    assert!(
+                        ends.iter().any(|q| (p[0] - q.x).abs() < 1.),
+                        "original gap moved"
+                    );
+                }
+                levels.extend(ends.map(|p| p.y));
+                assert_eq!(shape.style.stroke_width(), style.stroke_width());
+                assert_eq!(shape.style.stroke_color(), style.stroke_color());
+            }
+            assert!(levels.iter().all(|y| (y - levels[0]).abs() < 0.01));
+        };
+        verify(&engine, &keys);
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), before);
+        let _ = engine.redo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), keys);
+        let data = block_on(engine.save_as_rnote_bytes("虚线.olabn".into()))
+            .unwrap()
+            .unwrap();
+        let mut reopened = Engine::default();
+        let _ =
+            reopened.load_snapshot(block_on(EngineSnapshot::load_from_rnote_bytes(data)).unwrap());
+        let saved = reopened.store.stroke_keys_as_rendered();
+        assert_eq!(saved.len(), keys.len());
+        verify(&reopened, &saved);
+    }
+
+    #[test]
     fn framing_a_triangle_preserves_the_drawn_dashes_and_undoes_the_outline_together() {
         check_triangle_with_guides(
             &[
@@ -760,6 +895,88 @@ mod tests {
         check_triangle_with_guides(&sides, &guides, area);
     }
 
+    #[test]
+    fn framing_just_the_altitude_and_the_whole_triangle_works_in_either_order() {
+        let (sides, guides) = geometry_fit::tests::reported_bowed_triangle();
+        let narrow = Aabb::new_positive(Vector2::new(310., 35.), Vector2::new(345., 305.));
+        let whole = Aabb::new_positive(Vector2::new(35., 20.), Vector2::new(712., 320.));
+        for dashes_first in [true, false] {
+            let mut engine = Engine::default();
+            engine.camera = engine.camera.with_offset(Vector2::ZERO);
+            let guides: Vec<_> = guides
+                .iter()
+                .map(|s| draw_ink(&mut engine, s, &Style::default()))
+                .collect();
+            let sides: Vec<_> = sides
+                .iter()
+                .map(|s| draw_ink(&mut engine, s, &Style::default()))
+                .collect();
+            let _ = engine.record(Instant::now());
+            let (mut dashes, mut triangle) = (vec![], None);
+            for area in if dashes_first {
+                [narrow, whole]
+            } else {
+                [whole, narrow]
+            } {
+                let selected = select_figure(&mut engine, area);
+                if area == narrow {
+                    assert_eq!(
+                        selected.len(),
+                        7,
+                        "only the altitude should be straightened"
+                    );
+                    let mut column = None;
+                    for &key in &selected {
+                        let Some(Stroke::ShapeStroke(s)) = engine.store.get_stroke_ref(key) else {
+                            panic!("missing dash")
+                        };
+                        let Shape::Line(line) = &s.shape else {
+                            panic!("missing straight dash")
+                        };
+                        let x = *column.get_or_insert(line.start.x);
+                        assert!((line.start.x - x).abs() < 1e-6 && (line.end.x - x).abs() < 1e-6);
+                    }
+                    if triangle.is_none() {
+                        assert!(
+                            sides
+                                .iter()
+                                .all(|k| engine.store.stroke_keys_as_rendered().contains(k))
+                        );
+                    }
+                    assert_eq!(
+                        select_figure(&mut engine, narrow),
+                        selected,
+                        "a second frame should select the same dashes"
+                    );
+                    dashes = selected;
+                } else {
+                    assert!(
+                        matches!(selected.as_slice(), [key] if matches!(engine.store.get_stroke_ref(*key),
+                        Some(Stroke::ShapeStroke(s)) if matches!(&s.shape, Shape::Polygon(p) if p.path.len() == 2))),
+                        "expected a direct triangle conversion"
+                    );
+                    triangle = Some(selected[0]);
+                    if dashes.is_empty() {
+                        let before = engine.store.stroke_keys_as_rendered();
+                        assert!(guides.iter().all(|k| before.contains(k)));
+                        let _ = select_figure(&mut engine, whole);
+                        assert_eq!(
+                            engine.store.stroke_keys_as_rendered(),
+                            before,
+                            "framing the whole native triangle must leave its guide alone"
+                        );
+                    }
+                }
+            }
+            let rendered = engine.store.stroke_keys_as_rendered();
+            assert_eq!(rendered.len(), 8);
+            assert!(
+                rendered.contains(&triangle.unwrap())
+                    && dashes.iter().all(|k| rendered.contains(k))
+            );
+        }
+    }
+
     fn check_triangle_with_guides(sides: &[Vec<[f64; 2]>], guides: &[Vec<[f64; 2]>], area: Aabb) {
         use rnote_compose::{Color, style::textured::TexturedOptions};
 
@@ -770,22 +987,13 @@ mod tests {
             ..Default::default()
         });
         let outline_style = Style::default();
-        let mut draw = |points: &[[f64; 2]], style: &Style| {
-            let path = PenPath::try_from_elements(
-                points
-                    .iter()
-                    .map(|&p| Element::new(Vector2::from_array(p), 0.6)),
-            )
-            .unwrap();
-            engine.store.insert_stroke(
-                Stroke::BrushStroke(BrushStroke::from_penpath(path, style.clone())),
-                None,
-            )
-        };
         // The guide can be drawn first and touch both the apex and the base.
-        let guide_keys: Vec<_> = guides.iter().map(|s| draw(s, &guide_style)).collect();
+        let guide_keys: Vec<_> = guides
+            .iter()
+            .map(|s| draw_ink(&mut engine, s, &guide_style))
+            .collect();
         for side in sides {
-            draw(side, &outline_style);
+            draw_ink(&mut engine, side, &outline_style);
         }
         let original_guides: Vec<_> = guide_keys
             .iter()

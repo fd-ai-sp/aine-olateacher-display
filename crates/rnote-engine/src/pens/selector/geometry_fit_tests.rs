@@ -658,6 +658,67 @@ fn worksheet_circle_is_positioned_from_pixels_and_incomplete_arcs_are_retained()
 }
 
 #[test]
+fn diagonal_dashes_keep_the_drawn_direction_and_retraced_solid_joins_stay_solid() {
+    let drawing = [
+        vec![[98., 104.], [91., 96.], [82., 86.]],
+        vec![[24., 28.], [32., 37.], [40., 45.]],
+        vec![[54., 59.], [62., 65.], [72., 76.]],
+    ];
+    let fit = recognize_ink(&drawing);
+    let Fit::Certain(Figure::DashedLine(dashes)) = &fit else {
+        panic!("expected diagonal dashes: {fit:?}")
+    };
+    assert_eq!(dashes.len(), drawing.len());
+    let [a, b] = dashes[0];
+    for (dash, original) in dashes.iter().zip(&drawing) {
+        for (&p, &q) in dash.iter().zip([&original[0], &original[2]]) {
+            assert!(cross(a, b, p).abs() < 1e-8 && distance(p, q) < 2.);
+        }
+    }
+    let two_dashes = [vec![[10., 40.], [30., 40.]], vec![[52., 40.], [80., 40.]]];
+    assert!(
+        matches!(recognize_ink(&two_dashes), Fit::Certain(Figure::DashedLine(v)) if v.len() == 2)
+    );
+    for next_start in [48., 50., 50.5] {
+        let solid = [
+            vec![[10., 40.], [50., 40.]],
+            vec![[next_start, 40.], [95., 40.]],
+        ];
+        assert!(matches!(
+            recognize_ink(&solid),
+            Fit::Certain(Figure::Line(_))
+        ));
+    }
+    let parallel_ticks: Vec<_> = [10., 22., 35., 48.]
+        .into_iter()
+        .map(|x| vec![[x, 39.], [x + 0.5, 42.]])
+        .collect();
+    assert!(!matches!(
+        recognize_ink(&parallel_ticks),
+        Fit::Certain(Figure::DashedLine(_))
+    ));
+}
+
+#[test]
+fn a_short_final_dash_or_a_small_overrun_does_not_fill_the_other_gaps() {
+    let (_, guide) = reported_bowed_triangle();
+    let small: Vec<_> = guide
+        .iter()
+        .map(|stroke| stroke.iter().map(|p| [p[0] * 0.2, p[1] * 0.2]).collect())
+        .collect();
+    assert!(
+        matches!(recognize_ink(&small), Fit::Certain(Figure::DashedLine(v)) if v.len() == 7),
+        "a short last dash at high zoom is still ink"
+    );
+    let ink =
+        [[0., 15.], [14., 26.], [34., 41.], [86., 94.]].map(|ends| ends.map(|x| [x, 50.]).to_vec());
+    assert!(
+        matches!(recognize_ink(&ink), Fit::Certain(Figure::DashedLine(v)) if v.len() == 4),
+        "one overlapping pen lift must not fill the gaps between other dashes"
+    );
+}
+
+#[test]
 fn an_open_line_and_separately_drawn_rectangle_keep_their_orientation() {
     let line = vec![[12., 68.], [35., 54.], [57., 42.], [89., 23.]];
     assert!(matches!(
