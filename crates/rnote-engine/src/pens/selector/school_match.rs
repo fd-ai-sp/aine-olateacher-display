@@ -342,8 +342,7 @@ fn funnel(
             let [first, second, third, fourth] = v;
             let rim1 = distance(first, second);
             let rim2 = distance(third, fourth);
-            // Unequal rims identify the funnel among other crossed outlines.
-            if rim1.min(rim2) < 0.13 * scale || rim1.min(rim2) > 0.8 * rim1.max(rim2) {
+            if rim1.min(rim2) < 0.13 * scale {
                 return None;
             }
             let diagonal1 = distance(second, third);
@@ -356,6 +355,18 @@ fn funnel(
             if ink.is_some_and(|(length, _)| length > 1.22 * perimeter) {
                 return None;
             }
+            // Ink must span both rims, even when they have the same width.
+            // The interior of each rim distinguishes a closed funnel from an X.
+            let drawn_rim = |a, b| {
+                let tolerance = (0.055 * distance(a, b)).clamp(0.02 * scale, 0.038 * scale);
+                [0.25, 0.5, 0.75].into_iter().all(|t| {
+                    let p = interpolate(a, b, t);
+                    points.iter().any(|&q| distance(p, q) <= tolerance)
+                })
+            };
+            if !drawn_rim(first, second) || !drawn_rim(third, fourth) {
+                return None;
+            }
             let model = sampled_edges(&v, true);
             let score = Scored::measure(
                 school_figure("funnel", v.to_vec(), 0),
@@ -363,7 +374,9 @@ fn funnel(
                 &model,
                 scale,
             );
-            (score.rms <= 0.052 && score.worst <= 0.105).then_some(score)
+            // Two supported rims allow more bow in the crossed sides. Only
+            // straight, closely matching traces qualify for automatic conversion.
+            (score.rms <= 0.066 && score.worst <= 0.14).then_some(score)
         })
         .min_by(|a, b| a.rms.total_cmp(&b.rms))?;
     Some(if best.rms <= 0.034 && best.worst <= 0.08 {

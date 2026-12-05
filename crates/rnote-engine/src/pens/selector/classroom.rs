@@ -735,6 +735,62 @@ mod tests {
     }
 
     #[test]
+    fn framing_a_bowed_funnel_offers_an_editable_shape_and_can_be_undone() {
+        let mut engine = Engine::default();
+        engine.camera = engine.camera.with_offset(Vector2::ZERO);
+        let outline = [
+            [66., 67.],
+            [160., 71.],
+            [249., 72.],
+            [201., 104.],
+            [145., 163.],
+            [89., 239.],
+            [63., 300.],
+            [31., 383.],
+            [32., 379.],
+            [181., 381.],
+            [239., 379.],
+            [241., 352.],
+            [235., 322.],
+            [220., 280.],
+            [188., 232.],
+            [145., 163.],
+            [79., 90.],
+            [66., 60.],
+        ];
+        let path = PenPath::try_from_elements(outline.map(|point| {
+            Element::new(Vector2::from_array(point) * 0.36 + Vector2::splat(12.), 0.6)
+        }))
+        .unwrap();
+        let ink = engine.store.insert_stroke(
+            Stroke::BrushStroke(BrushStroke::from_penpath(path, Style::default())),
+            None,
+        );
+        let _ = engine.record(Instant::now());
+        let _ = select_figure(&mut engine, frame());
+        let choices = engine
+            .take_classroom_geometry_choices()
+            .expect("funnel choice");
+        let index = choices
+            .figures()
+            .iter()
+            .position(|figure| matches!(figure, Figure::School { kind: "funnel", .. }))
+            .expect("the crossed outline should offer a funnel");
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+        let _ = engine
+            .apply_classroom_geometry_choice(choices, index)
+            .unwrap();
+        let keys = engine.store.stroke_keys_as_rendered();
+        assert_eq!(keys.len(), 1);
+        assert!(matches!(
+            engine.store.get_stroke_ref(keys[0]),
+            Some(Stroke::ShapeStroke(shape)) if matches!(&shape.shape, Shape::Polygon(p) if p.path.len() == 3)
+        ));
+        let _ = engine.undo(Instant::now());
+        assert_eq!(engine.store.stroke_keys_as_rendered(), vec![ink]);
+    }
+
+    #[test]
     fn ambiguous_native_frame_offers_choices_before_replacing_ink() {
         let mut engine = Engine::default();
         engine.camera = engine.camera.with_offset(Vector2::ZERO);

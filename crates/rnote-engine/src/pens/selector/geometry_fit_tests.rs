@@ -63,6 +63,92 @@ fn a_clean_tilted_funnel_straightens_without_a_confirmation() {
 }
 
 #[test]
+fn a_funnel_with_nearly_equal_rims_is_recognized_even_when_the_sides_bow() {
+    // Trace the second funnel report, including the top-left pen overshoot.
+    let sides = [
+        vec![[66., 67.], [116., 69.], [186., 72.], [249., 72.]],
+        vec![
+            [249., 72.],
+            [227., 86.],
+            [201., 104.],
+            [174., 132.],
+            [145., 163.],
+            [112., 202.],
+            [89., 239.],
+            [70., 281.],
+            [51., 334.],
+            [31., 383.],
+        ],
+        vec![
+            [32., 379.],
+            [105., 379.],
+            [181., 381.],
+            [224., 381.],
+            [239., 379.],
+        ],
+        vec![
+            [239., 379.],
+            [241., 352.],
+            [235., 322.],
+            [220., 280.],
+            [188., 232.],
+            [164., 193.],
+            [145., 163.],
+            [110., 124.],
+            [79., 90.],
+            [66., 60.],
+        ],
+    ];
+    let mut pixels: Vec<_> = sides
+        .iter()
+        .flat_map(|side| sampled_edges(side, false))
+        .collect();
+    pixels.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut reordered = sides.to_vec();
+    reordered.reverse();
+    reordered[1].reverse();
+    for (source, result) in [
+        ("joined", recognize_ink(&[sides.concat()])),
+        ("separate", recognize_ink(&reordered)),
+        ("pixels", fit_outline(&pixels)),
+    ] {
+        let funnel = |f: &Figure| matches!(f, Figure::School { kind: "funnel", .. });
+        assert!(
+            match &result {
+                Fit::Certain(f) => funnel(f),
+                Fit::Candidates(choices) => choices.iter().any(funnel),
+                Fit::None => false,
+            },
+            "{source}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_symmetric_funnel_needs_ink_across_both_rims() {
+    let [a, b, c, d] = [[5., 5.], [95., 5.], [5., 90.], [95., 90.]];
+    let sides = [vec![a, b], vec![b, c], vec![c, d], vec![d, a]];
+    let funnel = |fit: &Fit| match fit {
+        Fit::Certain(Figure::School { kind: "funnel", .. }) => true,
+        Fit::Candidates(v) => v
+            .iter()
+            .any(|f| matches!(f, Figure::School { kind: "funnel", .. })),
+        _ => false,
+    };
+    let fit = recognize_ink(&sides);
+    assert!(matches!(fit, Fit::Certain(_)) && funnel(&fit), "{fit:?}");
+    for open in [&sides[1..], &[sides[1].clone(), sides[3].clone()][..]] {
+        let pixels: Vec<_> = open
+            .iter()
+            .flat_map(|side| sampled_edges(side, false))
+            .collect();
+        for fit in [recognize_ink(open), fit_outline(&pixels)] {
+            assert!(!funnel(&fit), "{fit:?}");
+        }
+    }
+}
+
+#[test]
 fn a_small_bend_on_one_side_of_a_standard_triangle_is_straightened() {
     let ink = [
         vec![[20., 95.], [60., 68.], [105., 34.]],
@@ -731,7 +817,7 @@ fn open_arcs_letters_scribbles_and_two_adjacent_loops_keep_the_original_marks() 
         vec![[0., 100.], [38., 0.], [76., 100.]],
         vec![[15., 65.], [60., 65.]],
     ];
-    let crossing = [vec![[5., 5.], [95., 90.], [5., 90.], [95., 5.], [5., 5.]]];
+    let crossing = [vec![[5., 5.], [95., 90.]], vec![[5., 90.], [95., 5.]]];
     let double_lap = [ring.iter().chain(ring.iter()).copied().collect()];
     for strokes in [&letter_a[..], &crossing[..], &double_lap[..]] {
         assert!(matches!(recognize_ink(strokes), Fit::None));
