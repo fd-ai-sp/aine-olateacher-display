@@ -333,7 +333,6 @@ pub(super) fn drawer_heading(
         description.set_max_width_chars(22);
         description.set_ellipsize(gtk::pango::EllipsizeMode::End);
         description.set_lines(2);
-        description.set_tooltip_text(Some(subtitle));
         description.add_css_class("ola-muted");
         labels.append(&description);
     }
@@ -341,7 +340,6 @@ pub(super) fn drawer_heading(
 
     let close = gtk::Button::new();
     close.set_child(Some(&icon("x", 19)));
-    close.set_tooltip_text(Some("收起"));
     close.update_property(&[gtk::accessible::Property::Label("收起")]);
     close.add_css_class("ola-icon-button");
     close.connect_clicked(glib::clone!(
@@ -521,7 +519,7 @@ fn component_button(
 ) -> gtk::Button {
     let (key, name, _) = entry;
     let button = gtk::Button::new();
-    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
     let orientation = if quick {
         gtk::Orientation::Horizontal
     } else {

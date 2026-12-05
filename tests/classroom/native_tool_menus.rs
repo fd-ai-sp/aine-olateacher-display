@@ -1,6 +1,8 @@
 use super::*;
 use crate::RnApp;
 use gtk4::gio;
+use gtk4::glib::translate::{IntoGlib, ToGlibPtr, from_glib_full};
+use std::ffi::{CString, c_char};
 
 fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
     let mut pending = vec![root.as_ref().clone()];
@@ -90,13 +92,38 @@ fn popover(anchor: &impl IsA<gtk::Button>) -> gtk::Box {
         .expect("the dock trigger must open its floating menu on the first click")
 }
 
+fn has_accessible_label(widget: &impl IsA<gtk::Accessible>, label: &str) -> bool {
+    // gtk-rs exposes the property presence check, but not GTK's variadic value check.
+    unsafe extern "C" {
+        fn gtk_test_accessible_check_property(
+            accessible: *mut gtk::ffi::GtkAccessible,
+            property: gtk::ffi::GtkAccessibleProperty,
+            ...
+        ) -> *mut c_char;
+    }
+    let widget = widget.as_ref();
+    let property = gtk::AccessibleProperty::Label;
+    if !gtk::test_accessible_has_property(widget, property) {
+        return false;
+    }
+    let label = CString::new(label).unwrap();
+    // A Label is a string property. GTK returns an owned mismatch string or null.
+    let mismatch: Option<glib::GString> = unsafe {
+        from_glib_full(gtk_test_accessible_check_property(
+            widget.to_glib_none().0,
+            property.into_glib(),
+            label.as_ptr(),
+        ))
+    };
+    mismatch.is_none()
+}
+
 fn find_button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
     widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
         .find(|button| {
             button.label().as_deref() == Some(label)
-                || button.tooltip_text().as_deref() == Some(label)
                 || button.child().is_some_and(|child| {
                     widgets(&child).into_iter().any(|child| {
                         child
@@ -104,6 +131,7 @@ fn find_button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button>
                             .is_ok_and(|value| value.label() == label)
                     })
                 })
+                || has_accessible_label(button, label)
         })
 }
 
@@ -119,7 +147,7 @@ fn choose(root: &gtk::Box, name: &str, index: u32) {
     let item = widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::DropDown>().ok())
-        .find(|field| field.tooltip_text().as_deref() == Some(name))
+        .find(|field| has_accessible_label(field, name))
         .unwrap_or_else(|| panic!("missing dock setting {name}"));
     item.set_selected(index);
     iterate();
@@ -134,6 +162,18 @@ fn named(window: &RnAppWindow, id: &str) -> gtk::Button {
         .unwrap()
 }
 
+fn assert_no_hover_tooltips(root: &impl IsA<gtk::Widget>) {
+    let tips: Vec<_> = widgets(root)
+        .into_iter()
+        .filter(|widget| widget.is_visible() && widget.has_tooltip())
+        .map(|widget| widget.tooltip_text())
+        .collect();
+    assert!(
+        tips.is_empty(),
+        "touch controls still show hover tooltips: {tips:?}"
+    );
+}
+
 #[test]
 fn native_dock_popups_open_switch_and_apply_tool_settings() {
     if std::env::var_os("OLA_WHITEBOARD_DATA_DIR").is_none() {
@@ -145,6 +185,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
                 "--nocapture",
             ])
             .env("OLA_WHITEBOARD_DATA_DIR", data.path())
+            .env("GTK_A11Y", "test")
             .output()
             .unwrap();
         assert!(
@@ -188,6 +229,11 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
     window.set_default_size(1250, 760);
     window.present();
     iterate();
+    for root in widgets(&window).into_iter().filter(|widget| {
+        widget.has_css_class("ola-dock") || widget.has_css_class("ola-board-control")
+    }) {
+        assert_no_hover_tooltips(&root);
+    }
 
     if std::env::var_os("OLA_TEST_NATIVE_MORE").is_some() {
         exercise_grouped_more(&window);
@@ -293,7 +339,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         (named(&window, "ola-exit-trigger"), "退出白板"),
     ] {
         assert!(button.child().unwrap().is::<gtk::Image>());
-        assert_eq!(button.tooltip_text().as_deref(), Some(title));
+        assert!(has_accessible_label(&button, title), "missing {title}");
     }
     assert!(ink.child().unwrap().is::<gtk::DrawingArea>());
     capture_preview(&window, "native-classroom-icon-dock.png");
@@ -309,6 +355,7 @@ fn native_dock_popups_open_switch_and_apply_tool_settings() {
         std::thread::sleep(std::time::Duration::from_millis(25));
         iterate();
         let visible = popover(button);
+        assert_no_hover_tooltips(&visible);
         let menu = visible.compute_bounds(&window).unwrap();
         let anchor = button.compute_bounds(&window).unwrap();
         assert!(menu.height() > 8. && menu.y() + menu.height() <= anchor.y() + 1.);
@@ -1016,16 +1063,7 @@ fn exercise_clear_page(window: &RnAppWindow) {
 }
 
 fn exercise_fullscreen(window: &RnAppWindow) {
-    let button = widgets(window)
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
-        .find(|button| {
-            matches!(
-                button.tooltip_text().as_deref(),
-                Some("最大化窗口" | "进入全屏")
-            )
-        })
-        .expect("the window controls have a fullscreen button");
+    let button = find_button(window, "进入全屏").expect("the fullscreen button must be named");
     let exit = named(window, "ola-exit-trigger");
     assert_eq!(
         button.next_sibling().as_ref(),
@@ -1050,12 +1088,12 @@ fn exercise_fullscreen(window: &RnAppWindow) {
             && (surface.height() - screen.height()).abs() <= 1)
             .then_some(())
     });
-    assert_eq!(button.tooltip_text().as_deref(), Some("退出全屏"));
+    assert!(has_accessible_label(&button, "退出全屏"));
     button.emit_clicked();
     wait_for(|| {
         (!window.is_fullscreen() && (surface.width(), surface.height()) == original).then_some(())
     });
-    assert_eq!(button.tooltip_text().as_deref(), Some("进入全屏"));
+    assert!(has_accessible_label(&button, "进入全屏"));
 }
 
 fn exercise_selection_cursor(window: &RnAppWindow) {
@@ -1627,7 +1665,7 @@ fn exercise_exit(window: &RnAppWindow) {
     let exit = named(window, "ola-exit-trigger");
     assert!(exit.child().unwrap().is::<gtk::Image>());
     let fullscreen = exit.prev_sibling().unwrap();
-    assert_eq!(fullscreen.tooltip_text().as_deref(), Some("进入全屏"));
+    assert!(has_accessible_label(&fullscreen, "进入全屏"));
     let divider = fullscreen.prev_sibling().unwrap();
     assert!(divider.is::<gtk::Separator>());
     let redo = window.overlays().penpicker().redo_button();
@@ -1748,7 +1786,7 @@ fn assert_default_fullscreen(window: &RnAppWindow) {
         .unwrap()
         .downcast::<gtk::Button>()
         .unwrap();
-    assert_eq!(restore.tooltip_text().as_deref(), Some("退出全屏"));
+    assert!(has_accessible_label(&restore, "退出全屏"));
     restore.emit_clicked();
     wait_for(|| (!window.is_fullscreen()).then_some(()));
 }

@@ -169,7 +169,6 @@ fn login(window: &RnAppWindow, card: &gtk::Box, body: &gtk::Box, large: bool) {
     status.set_max_width_chars(24);
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     status.set_lines(2);
-    status.connect_label_notify(|label| label.set_tooltip_text(Some(&label.label())));
     status.set_justify(gtk::Justification::Center);
     status.add_css_class("ola-login-caption");
     qr.append(&status);

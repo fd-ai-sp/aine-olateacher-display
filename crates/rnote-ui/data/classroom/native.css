@@ -30,8 +30,8 @@
   border: 1px solid transparent;
   color: inherit;
 }
-.ola-dock button:hover, .ola-board-control button:hover,
-.ola-candidates button:hover, .ola-mini-pop button:hover {
+.ola-dock button:active, .ola-board-control button:active,
+.ola-candidates button:active, .ola-mini-pop button:active {
   background-color: #edf3ec;
 }
 .ola-dock button:focus-visible,
@@ -73,7 +73,7 @@
   background: @ola-teal;
   border-color: @ola-teal;
 }
-.ola-mini-pop .ola-more-action.ola-primary:hover { background: #0c5644; }
+.ola-mini-pop .ola-more-action.ola-primary:active { background: #0c5644; }
 
 .ola-dock, .ola-board-control, .ola-candidates {
   background: @ola-chrome;
@@ -100,8 +100,8 @@
   background: @ola-teal;
 }
 .ola-dock button.ola-fit { background: #e7f3e9; color: @ola-teal; }
-.ola-dock button.ola-fit:hover { background: #dceee3; }
-.ola-dock button.ola-fit.suggested-action:hover { background: @ola-teal; }
+.ola-dock button.ola-fit:active { background: #dceee3; }
+.ola-dock button.ola-fit.suggested-action:active { background: @ola-teal; }
 .ola-dock separator {
   margin: 9px 0;
   min-width: 1px;
@@ -146,7 +146,7 @@
   font-weight: 650;
 }
 .ola-candidates button.ola-choice-primary { color: white; background: @ola-teal; }
-.ola-candidates button.ola-choice-primary:hover { background: #104b3d; }
+.ola-candidates button.ola-choice-primary:active { background: #104b3d; }
 .ola-placement-name { color: @ola-teal; font-weight: 750; }
 .ola-popup-card {
   background: @ola-chrome;
@@ -219,7 +219,7 @@
 }
 .ola-mini-pop .ola-catalog-section.curves .ola-component-card { background: #fbf5e9; border-color: #eae1d1; }
 .ola-mini-pop .ola-catalog-section.axes .ola-component-card { background: #f0f4fa; border-color: #dbe3ed; }
-.ola-mini-pop .ola-catalog-section .ola-component-card:hover { background: #fffefa; border-color: #44896d; }
+.ola-mini-pop .ola-catalog-section .ola-component-card:active { background: #fffefa; border-color: #44896d; }
 .ola-catalog-quick { border-top: 1px solid #dce4d7; padding: 4px 3px 0; }
 .ola-catalog-quick > label { color: @ola-muted; font-size: 12px; }
 .ola-catalog-quick .ola-quick-figure { min-height: 40px; padding: 0 6px; font-size: 13px; border-radius: 8px; }
@@ -235,7 +235,7 @@
   color: white;
   border-color: @ola-teal;
 }
-.ola-panel button.suggested-action:hover, .ola-editor button.ola-primary:hover { background: #104b3d; }
+.ola-panel button.suggested-action:active, .ola-editor button.ola-primary:active { background: #104b3d; }
 .ola-exit-card {
   background: @ola-chrome;
   padding: 19px;
@@ -270,18 +270,18 @@
   color: @ola-ink;
   font-weight: 650;
 }
-.ola-exit-card button:hover { background: #f0f5ef; }
+.ola-exit-card button:active { background: #f0f5ef; }
 .ola-exit-card button.ola-exit-discard {
   color: #a2482a;
   border-color: #b45f40;
 }
-.ola-exit-card button.ola-exit-discard:hover { background: #faeee6; }
+.ola-exit-card button.ola-exit-discard:active { background: #faeee6; }
 .ola-exit-card button.ola-exit-save {
   color: white;
   border-color: @ola-teal;
   background: @ola-teal;
 }
-.ola-exit-card button.ola-exit-save:hover { background: #104b3d; }
+.ola-exit-card button.ola-exit-save:active { background: #104b3d; }
 
 .ola-drive { min-width: 328px; }
 .ola-large-screen .ola-drive { min-width: 348px; }
@@ -327,7 +327,7 @@
 }
 .ola-drive-footer { padding-top: 4px; border-top: 1px solid #dce4d7; }
 .ola-mini-pop .ola-drive-footer > button { background: #edf3ec; }
-.ola-mini-pop .ola-drive-footer > button:hover { background: #e0eee3; }
+.ola-mini-pop .ola-drive-footer > button:active { background: #e0eee3; }
 .ola-large-screen .ola-drive .ola-drive-action,
 .ola-large-screen .ola-drive-filters > button { min-height: 48px; }
 
@@ -395,7 +395,7 @@
   color: white;
   font-weight: 600;
 }
-.ola-login-card button.ola-login-submit:hover { background: #104b3d; }
+.ola-login-card button.ola-login-submit:active { background: #104b3d; }
 .ola-login-card button.ola-login-submit:disabled { color: #66756b; background: #e9eee9; }
 .ola-large-screen .ola-login-card button,
 .ola-large-screen .ola-login-card entry,

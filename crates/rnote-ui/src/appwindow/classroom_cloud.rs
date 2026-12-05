@@ -251,11 +251,7 @@ async fn drive_panel(
     status.set_lines(2);
     status.set_max_width_chars(32);
     status.set_visible(false);
-    status.connect_label_notify(|label| {
-        let text = label.label();
-        label.set_visible(!text.is_empty());
-        label.set_tooltip_text(Some(&text));
-    });
+    status.connect_label_notify(|label| label.set_visible(!label.label().is_empty()));
     body.append(&status);
     body.append(&footer);
 
@@ -316,7 +312,6 @@ async fn drive_panel(
                             .join(" / ")
                     };
                     location.set_text(&display);
-                    location.set_tooltip_text(Some(&display));
                     parent.set_sensitive(!folders.is_empty());
                     status.set_text(if rows.is_empty() {
                         "此目录暂无资料"
@@ -485,7 +480,6 @@ fn file_row(node: Node, folder: bool, tx: &mpsc::UnboundedSender<Action>) -> gtk
         .xalign(0.)
         .ellipsize(pango::EllipsizeMode::Middle)
         .max_width_chars(24)
-        .tooltip_text(&node.name)
         .build();
     title.add_css_class("ola-drive-file-name");
     labels.append(&title);

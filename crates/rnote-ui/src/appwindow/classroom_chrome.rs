@@ -186,7 +186,7 @@ fn memory_texture(pixbuf: &gdk_pixbuf::Pixbuf) -> gdk::MemoryTexture {
 fn icon_button(name: &str, label: &str, size: i32) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_child(Some(&icon(name, size)));
-    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
     button.add_css_class("ola-icon-button");
     button
 }
@@ -314,7 +314,7 @@ impl Chrome {
         zoom.add_css_class("ola-board-control");
         zoom.add_css_class("ola-zoom");
         let zoom_number = gtk::Button::with_label("100%");
-        zoom_number.set_tooltip_text(Some("重置缩放"));
+        zoom_number.update_property(&[gtk::accessible::Property::Description("重置缩放")]);
         zoom_number.add_css_class("ola-board-value");
         zoom_number.set_action_name(Some("win.zoom-reset"));
         let minus = icon_button("minus", "缩小", 19);
@@ -613,7 +613,6 @@ fn fullscreen_button(window: &RnAppWindow, overlay: &gtk::Overlay) -> gtk::Butto
             let size = dock_icon_size(overlay);
             art.set_pixel_size(size);
             set_icon(art, symbol, size, "#20342d");
-            button.set_tooltip_text(Some(hint));
             button.update_property(&[gtk::accessible::Property::Label(hint)]);
         };
     update(window, overlay, &fullscreen, &art);
@@ -681,12 +680,17 @@ fn decorate_tool(
         art,
         move |overlay| refresh_icon(overlay, &button, &art)
     ));
+    let icon_state = gtk::StateFlags::CHECKED | gtk::StateFlags::INSENSITIVE;
     button.connect_state_flags_changed(glib::clone!(
         #[weak]
         art,
         #[weak]
         overlay,
-        move |button, _| refresh_icon(&overlay, button, &art)
+        move |button, previous| {
+            if (previous & icon_state) != (button.state_flags() & icon_state) {
+                refresh_icon(&overlay, button, &art);
+            }
+        }
     ));
     button.connect_css_classes_notify(glib::clone!(
         #[weak]
@@ -696,7 +700,8 @@ fn decorate_tool(
         move |button| refresh_icon(&overlay, button, &art)
     ));
     button.add_css_class("ola-tool");
-    button.set_tooltip_text(Some(title));
+    // Some buttons come from the desktop pen picker with a tooltip in its template.
+    button.set_tooltip_text(None);
     button.update_property(&[gtk::accessible::Property::Label(title)]);
     button.set_hexpand(false);
 }

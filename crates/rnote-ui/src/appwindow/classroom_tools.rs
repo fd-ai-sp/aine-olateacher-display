@@ -368,6 +368,7 @@ impl DockMenus {
         action: impl Fn(&Rc<Self>, &RnAppWindow) + 'static,
     ) -> gtk::Button {
         let button = gtk::Button::with_label(title);
+        button.update_property(&[gtk::accessible::Property::Label(title)]);
         button.add_css_class(class);
         if chosen {
             button.add_css_class("chosen");
@@ -391,7 +392,6 @@ impl DockMenus {
         action: impl Fn(&Rc<Self>, &RnAppWindow) + 'static,
     ) -> gtk::Button {
         let tile = self.option(title, "ola-tool-tile", chosen, action);
-        tile.set_tooltip_text(Some(title));
         let body = column(3);
         let art = if let Some(name) = symbol.strip_prefix("ola:") {
             icon(name, 24)
@@ -582,7 +582,6 @@ impl DockMenus {
                     menus.show(Page::Brush);
                 },
             );
-            button.set_tooltip_text(Some(title));
             button.set_child(Some(&brush_width_sample(
                 style.clone(),
                 width,
@@ -594,7 +593,6 @@ impl DockMenus {
         let settings = self.option("画笔设置", "ola-menu-key", false, |menus, _| {
             menus.show(Page::BrushSettings)
         });
-        settings.set_tooltip_text(Some("画笔设置"));
         settings.set_icon_name("settings-symbolic");
         widths.append(&settings);
         self.body.append(&widths);
@@ -779,7 +777,6 @@ impl DockMenus {
                     menus.close(false);
                 },
             );
-            button.set_tooltip_text(Some(name));
             button.set_child(Some(&swatch(move || color, color == current)));
             palette.append(&button);
         }
@@ -800,7 +797,6 @@ impl DockMenus {
                 });
             },
         );
-        custom.set_tooltip_text(Some("自选笔色"));
         custom.set_child(Some(&icon("plus", 18)));
         palette.append(&custom);
         self.body.append(&palette);
@@ -836,11 +832,11 @@ impl DockMenus {
             menus.close(true);
             classroom_login::show_connection(window);
         });
-        connection.set_tooltip_text(Some(if connected {
+        connection.update_property(&[gtk::accessible::Property::Label(if connected {
             "课堂连接（已连接）"
         } else {
             "课堂连接（未连接）"
-        }));
+        })]);
         let drive = self.tile("资料库", "ola:folder", false, |menus, window| {
             menus.close(true);
             classroom_cloud::show_drive(window);
@@ -1100,7 +1096,7 @@ impl DockMenus {
             });
             menus.show(Page::Text);
         });
-        b.set_tooltip_text(Some("粗体"));
+        b.update_property(&[gtk::accessible::Property::Label("粗体")]);
         emphasis.append(&b);
         let i = self.option("I", "ola-menu-key", italic, move |menus, window| {
             text_style(window, move |style| {
@@ -1112,7 +1108,7 @@ impl DockMenus {
             });
             menus.show(Page::Text);
         });
-        i.set_tooltip_text(Some("斜体"));
+        i.update_property(&[gtk::accessible::Property::Label("斜体")]);
         emphasis.append(&i);
         for (mark, title, attribute) in [
             ("U", "下划线", TextAttribute::Underline(true)),
@@ -1126,7 +1122,7 @@ impl DockMenus {
                     canvas.emit_handle_widget_flags(flags);
                 }
             });
-            button.set_tooltip_text(Some(title));
+            button.update_property(&[gtk::accessible::Property::Label(title)]);
             emphasis.append(&button);
         }
         self.body.append(&emphasis);
@@ -1148,14 +1144,12 @@ impl DockMenus {
                     menus.show(Page::Text);
                 },
             );
-            button.set_tooltip_text(Some(title));
             button.set_icon_name(icon);
             align.append(&button);
         }
         let emoji = self.option("表情符号", "ola-menu-key", false, |menus, _| {
             menus.show(Page::Emoji)
         });
-        emoji.set_tooltip_text(Some("表情符号"));
         emoji.set_icon_name("emojichooser-symbolic");
         align.append(&emoji);
         self.body.append(&align);
@@ -1295,7 +1289,7 @@ fn field(
     label.set_hexpand(true);
     label.set_xalign(0.);
     let choice = gtk::DropDown::from_strings(choices);
-    choice.set_tooltip_text(Some(title));
+    choice.update_property(&[gtk::accessible::Property::Label(title)]);
     choice.set_selected(selected);
     let count = choices.len();
     choice.connect_selected_notify(glib::clone!(
@@ -1328,7 +1322,7 @@ fn paper_color(
     dialog.set_title(title);
     let button = gtk::ColorDialogButton::new(Some(dialog));
     button.set_rgba(&gdk::RGBA::from_compose_color(color));
-    button.set_tooltip_text(Some(title));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
     button.connect_rgba_notify(glib::clone!(
         #[weak]
         window,
@@ -1357,7 +1351,7 @@ fn slider(
     scale.set_draw_value(true);
     scale.set_hexpand(true);
     scale.set_width_request(108);
-    scale.set_tooltip_text(Some(title));
+    scale.update_property(&[gtk::accessible::Property::Label(title)]);
     scale.connect_value_changed(glib::clone!(
         #[weak]
         window,
@@ -1447,7 +1441,6 @@ pub(super) fn ink_button(window: &RnAppWindow) -> gtk::Button {
     let control = gtk::Button::new();
     control.set_widget_name("ola-ink-trigger");
     control.add_css_class("ola-ink-button");
-    control.set_tooltip_text(Some("笔色"));
     control.update_property(&[gtk::accessible::Property::Label("笔色")]);
     let tap = colors.downgrade();
     let dot = swatch(
