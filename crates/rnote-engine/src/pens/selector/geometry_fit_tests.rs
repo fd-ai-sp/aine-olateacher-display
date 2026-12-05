@@ -1,5 +1,99 @@
 use super::*;
 
+pub(in crate::pens::selector) fn reported_bowed_triangle() -> ([Vec<Point>; 3], [Vec<Point>; 7]) {
+    // Centerlines sampled from the reported board. The right edge overshoots the base.
+    let sides = [
+        vec![
+            [55., 290.],
+            [57., 288.],
+            [63., 280.],
+            [73., 267.],
+            [80., 256.],
+            [97., 233.],
+            [118., 207.],
+            [144., 180.],
+            [172., 154.],
+            [204., 128.],
+            [236., 104.],
+            [272., 80.],
+            [309., 56.],
+            [323., 45.],
+            [325., 43.],
+        ],
+        vec![
+            [322., 42.],
+            [329., 44.],
+            [353., 56.],
+            [380., 70.],
+            [419., 91.],
+            [447., 104.],
+            [469., 114.],
+            [498., 128.],
+            [516., 140.],
+            [531., 154.],
+            [546., 168.],
+            [573., 194.],
+            [590., 207.],
+            [623., 233.],
+            [635., 244.],
+            [643., 256.],
+            [652., 267.],
+            [664., 280.],
+            [674., 290.],
+            [689., 300.],
+        ],
+        vec![
+            [55., 290.],
+            [89., 290.],
+            [150., 294.],
+            [210., 296.],
+            [270., 297.],
+            [360., 297.],
+            [450., 297.],
+            [540., 296.],
+            [600., 295.],
+            [660., 295.],
+            [686., 295.],
+        ],
+    ];
+    let guide = [
+        vec![[328., 45.], [327., 59.], [330., 67.]],
+        vec![[332., 80.], [333., 97.], [333., 113.]],
+        vec![[332., 133.], [334., 148.], [334., 162.]],
+        vec![[332., 181.], [332., 198.], [330., 214.]],
+        vec![[328., 225.], [327., 236.], [327., 246.]],
+        vec![[322., 262.], [323., 274.], [322., 285.]],
+        vec![[320., 290.], [320., 294.]],
+    ];
+    (sides, guide)
+}
+
+#[test]
+fn a_bowed_triangle_with_dashes_and_corner_overshoot_keeps_its_three_edges() {
+    let (sides, guide) = reported_bowed_triangle();
+    let strokes = [&guide[..], &sides[..]].concat();
+    let mut joined = [sides[0].clone(), sides[1].clone()].concat();
+    joined.extend(sides[2].iter().rev().copied());
+    let continuous = [&[joined][..], &guide[..]].concat();
+    for (drawing, expected) in [(&strokes, vec![7, 8, 9]), (&continuous, vec![0])] {
+        let (fit, perimeter) = recognize_ink_selection(drawing);
+        let Fit::Certain(Figure::Triangle(corners)) = &fit else {
+            panic!("expected an editable triangle from the report: {fit:?}")
+        };
+        for corner in [[55., 290.], [324., 43.], [688., 298.]] {
+            assert!(
+                corners.iter().any(|&p| distance(p, corner) < 9.),
+                "{corners:?}"
+            );
+        }
+        assert_eq!(
+            perimeter,
+            Some(expected),
+            "all seven dashes stay on the board"
+        );
+    }
+}
+
 pub(in crate::pens::selector) fn reported_irregular_contour() -> Vec<Point> {
     // Trace the report's centerline. The pen ends just short of its starting point.
     vec![

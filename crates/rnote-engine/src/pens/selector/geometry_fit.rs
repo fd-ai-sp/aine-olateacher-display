@@ -84,10 +84,16 @@ fn squared_distance(a: Point, b: Point) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
+fn projection_fraction(p: Point, a: Point, b: Point) -> f64 {
+    ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]))
+        / squared_distance(a, b).max(1e-9)
+}
+
 fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
-    let projection = (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]);
-    let t = (projection / squared_distance(a, b).max(1e-9)).clamp(0., 1.);
-    distance(p, interpolate(a, b, t))
+    distance(
+        p,
+        interpolate(a, b, projection_fraction(p, a, b).clamp(0., 1.)),
+    )
 }
 
 #[derive(Debug)]
@@ -415,21 +421,24 @@ fn outline_with_inner_lines(
     runs: Option<&[Range<usize>]>,
     whole: &Fit,
 ) -> Option<(Figure, Vec<usize>)> {
-    let solid = |f: &Figure| matches!(f, Figure::School { kind, .. } if school::get(kind).is_some_and(|t| t.solid));
-    if points.len() < 3
-        || points.iter().flatten().any(|v| !v.is_finite())
-        || match whole {
-            Fit::Certain(f) => solid(f),
-            Fit::Candidates(v) => v.iter().any(solid),
-            Fit::None => false,
-        }
-    {
+    if points.len() < 3 || points.iter().flatten().any(|v| !v.is_finite()) {
         return None;
     }
     let h = hull(points);
     let (lo, hi) = limits(&h);
     let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
     if scale < 4. {
+        return None;
+    }
+    if let Some(guided) = triangle_with_altitude(points, runs, &h, scale) {
+        return Some(guided);
+    }
+    let solid = |f: &Figure| matches!(f, Figure::School { kind, .. } if school::get(kind).is_some_and(|t| t.solid));
+    if match whole {
+        Fit::Certain(f) => solid(f),
+        Fit::Candidates(v) => v.iter().any(solid),
+        Fit::None => false,
+    } {
         return None;
     }
     let corners = school_match::polygon_corners(&h, scale)?;
@@ -502,6 +511,74 @@ fn outline_with_inner_lines(
     };
     let score = Scored::measure(figure, &outline, &model, scale);
     (score.rms <= 0.025 && score.worst <= 0.060).then_some((score.figure, perimeter))
+}
+
+/// A single altitude can make a freehand triangle resemble a solid template.
+/// Check the three drawn corners and all sides after taking the guide out of the fit.
+fn triangle_with_altitude(
+    points: &[Point],
+    runs: Option<&[Range<usize>]>,
+    hull: &[Point],
+    scale: f64,
+) -> Option<(Figure, Vec<usize>)> {
+    let triangle = school_match::triangle_corners(hull, scale)?;
+    let model = sampled_edges(&triangle, true);
+    for (i, &vertex) in triangle.iter().enumerate() {
+        let a = triangle[(i + 1) % 3];
+        let b = triangle[(i + 2) % 3];
+        let base_position = projection_fraction(vertex, a, b);
+        if !(0.10..=0.90).contains(&base_position) {
+            continue;
+        }
+        let foot = interpolate(a, b, base_position);
+        let near_guide = |p| distance_to_segment(p, vertex, foot) <= 0.028 * scale;
+        let mut first = 1_f64;
+        let mut last = 0_f64;
+        let mut middle = false;
+        let mut note_guide = |p| {
+            let along = projection_fraction(p, vertex, foot);
+            // Ink at the apex or base can be part of an edge. Look between them.
+            if (0.12..=0.88).contains(&along) {
+                first = first.min(along);
+                last = last.max(along);
+                middle |= (0.38..=0.62).contains(&along);
+            }
+        };
+        let mut outline = Vec::new();
+        let mut perimeter = Vec::new();
+        if let Some(runs) = runs {
+            let mut ends = Vec::new();
+            for (i, run) in runs.iter().enumerate() {
+                let stroke = &points[run.clone()];
+                if stroke.iter().copied().all(near_guide) {
+                    stroke.iter().copied().for_each(&mut note_guide);
+                } else {
+                    outline.extend_from_slice(stroke);
+                    perimeter.push(i);
+                    ends.push((stroke[0], stroke[stroke.len() - 1]));
+                }
+            }
+            if ends.is_empty() || !loop_connected(&ends, 0.065 * scale) {
+                continue;
+            }
+        } else {
+            for &p in points {
+                if near_guide(p) {
+                    note_guide(p);
+                } else {
+                    outline.push(p);
+                }
+            }
+        }
+        if !middle || last - first < 0.42 || outline.len() < 3 {
+            continue;
+        }
+        let score = Scored::measure(Figure::Triangle(triangle), &outline, &model, scale);
+        if score.rms <= 0.032 && score.worst <= 0.068 {
+            return Some((score.figure, perimeter));
+        }
+    }
+    None
 }
 
 /// Centroid and principal axes of the filled convex contour. Integrating over the

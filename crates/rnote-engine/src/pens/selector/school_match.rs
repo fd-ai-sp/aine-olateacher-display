@@ -266,7 +266,7 @@ fn corner_strength(a: Point, b: Point, c: Point) -> f64 {
 
 /// Simplify slowly-curving hulls only when actual turns are concentrated at the
 /// proposed corners. This distinguishes a hand-drawn circle from a many-sided polygon.
-pub(super) fn polygon_corners(h: &[Point], scale: f64) -> Option<Vec<Point>> {
+fn convex_corners(h: &[Point], scale: f64, side_bow: f64) -> Option<Vec<Point>> {
     let mut corners: Vec<usize> = (0..h.len()).collect();
     while corners.len() > 3 {
         let n = corners.len();
@@ -279,7 +279,7 @@ pub(super) fn polygon_corners(h: &[Point], scale: f64) -> Option<Vec<Point>> {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
         // Let small bows in a freehand side straighten into the adjacent corners.
-        if n <= 12 && cost > scale * 0.035 {
+        if n <= 12 && cost > scale * side_bow {
             break;
         }
         corners.remove(j);
@@ -302,6 +302,14 @@ pub(super) fn polygon_corners(h: &[Point], scale: f64) -> Option<Vec<Point>> {
         }
     }
     Some(v)
+}
+
+pub(super) fn polygon_corners(h: &[Point], scale: f64) -> Option<Vec<Point>> {
+    convex_corners(h, scale, 0.035)
+}
+
+pub(super) fn triangle_corners(h: &[Point], scale: f64) -> Option<[Point; 3]> {
+    convex_corners(h, scale, 0.062)?.try_into().ok()
 }
 
 fn polygon(points: &[Point], h: &[Point], scale: f64) -> Option<Figure> {
